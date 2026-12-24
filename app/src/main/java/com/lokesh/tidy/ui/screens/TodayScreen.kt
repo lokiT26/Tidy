@@ -34,6 +34,7 @@ import com.lokesh.tidy.data.TaskWithSubtasks
 import com.lokesh.tidy.ui.Dates
 import com.lokesh.tidy.ui.components.*
 import com.lokesh.tidy.ui.theme.Palette
+import com.lokesh.tidy.ui.theme.rememberTidyHaptics
 import com.lokesh.tidy.ui.theme.tidy
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
@@ -68,7 +69,7 @@ fun TodayScreen(
     onAddCategory: () -> Unit,
 ) {
     val t = tidy
-    val haptic = LocalHapticFeedback.current
+    val haptics = rememberTidyHaptics()
     val today = Dates.today()
     val catMap = remember(categories) { categories.associateBy { it.id } }
     var showCompleted by rememberSaveable { mutableStateOf(false) }
@@ -157,7 +158,7 @@ fun TodayScreen(
         val a = rows[fromIdx]; val b = rows[toIdx]
         if (a is TaskRow && b is TaskRow && a.section == b.section && a.section != "done" && a.item.task.dueDate == b.item.task.dueDate) {
             rows = rows.toMutableList().apply { add(toIdx, removeAt(fromIdx)) }
-            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            haptics.tick()
         }
     }
 
@@ -269,7 +270,7 @@ fun TodayScreen(
                                     modifier = Modifier.longPressDraggableHandle(
                                         onDragStarted = {
                                             activeDragRow = row
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            haptics.heavy()
                                         },
                                         onDragStopped = {
                                             activeDragRow = null

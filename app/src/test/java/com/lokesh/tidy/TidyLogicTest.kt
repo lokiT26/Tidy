@@ -2,7 +2,12 @@ package com.lokesh.tidy
 
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
+import com.lokesh.tidy.data.AiNoteDraft
+import com.lokesh.tidy.data.AiPlanDraft
+import com.lokesh.tidy.data.AiTaskDraft
 import com.lokesh.tidy.data.AiUndoSummary
+import com.lokesh.tidy.data.Category
+import com.lokesh.tidy.data.Note
 import com.lokesh.tidy.data.Repository
 import com.lokesh.tidy.data.Task
 import com.lokesh.tidy.reminder.Reminders
@@ -266,5 +271,88 @@ class TidyLogicTest {
         assertEquals("🌿" to "Personal", Repository.splitLeadingEmojiAndName("🌿 Personal"))
         assertEquals("🌿" to "Personal", Repository.splitLeadingEmojiAndName("📌 🌿 Personal"))
         assertEquals("🍎" to "Diet Plan", Repository.splitLeadingEmojiAndName("🍎 Diet Plan"))
+    }
+
+    @Test
+    fun customWeekdays_snapNextOccurrenceAndFlexibleParsing() {
+        val tue = LocalDate.of(2026, 12, 22) // Tuesday (ISO 2)
+        assertEquals(DayOfWeek.TUESDAY, tue.dayOfWeek)
+
+        val mwf = Repository.parseRepeatDays("DAYS:1,3,5")
+        assertEquals(setOf(1, 3, 5), mwf)
+        assertEquals("DAYS:1,3,5", Repository.encodeRepeatDays(listOf(5, 1, 3, 1)))
+
+        // Created on Tuesday -> snaps to Wednesday (Dec 23)
+        val snapped = Repository.snapToSelectedDays(tue, mwf)
+        assertEquals(LocalDate.of(2026, 12, 23), snapped)
+        assertEquals(DayOfWeek.WEDNESDAY, snapped.dayOfWeek)
+
+        // Completing Wednesday -> advances to Friday (Dec 25) -> then Monday (Dec 28)
+        val fri = Repository.nextOccurrence(snapped, "DAYS:1,3,5", snapped)
+        assertEquals(LocalDate.of(2026, 12, 25), fri)
+        val mon = Repository.nextOccurrence(fri, "DAYS:1,3,5", fri)
+        assertEquals(LocalDate.of(2026, 12, 28), mon)
+
+        // Flexible AI repeat strings
+        assertEquals("DAYS:1,3,5", Repository.parseFlexibleRepeat("days:mon, wed, fri"))
+        assertEquals("DAYS:6,7", Repository.parseFlexibleRepeat("weekends"))
+        assertEquals("Weekends", Dates.repeatLabel("DAYS:6,7"))
+        assertEquals("Daily", Dates.repeatLabel("DAYS:1,2,3,4,5,6,7"))
+        assertEquals("Weekdays", Dates.repeatLabel("DAYS:1,2,3,4,5"))
+    }
+
+    @Test
+    fun dates_24HourTimeAndWeekStartCalculations() {
+        assertEquals("4:30 PM", Dates.time(16 * 60 + 30, is24Hour = false))
+        assertEquals("16:30", Dates.time(16 * 60 + 30, is24Hour = true))
+        assertEquals("00:05", Dates.time(5, is24Hour = true))
+
+        val wed = LocalDate.of(2026, 12, 23)
+        assertEquals(LocalDate.of(2026, 12, 21), Dates.weekStart(wed, DayOfWeek.MONDAY))
+        assertEquals(LocalDate.of(2026, 12, 20), Dates.weekStart(wed, DayOfWeek.SUNDAY))
+        assertEquals(DayOfWeek.SUNDAY, Dates.orderedDaysOfWeek(DayOfWeek.SUNDAY).first())
+        assertEquals(DayOfWeek.SATURDAY, Dates.orderedDaysOfWeek(DayOfWeek.SUNDAY).last())
+    }
+
+    @Test
+    fun findAiPlanDuplicates_detectsMatchingTasksNotesAndChecklistStates() {
+        val today = LocalDate.of(2026, 12, 23).toEpochDay()
+        val cats = listOf(
+            Category(id = 1L, name = "Personal", emoji = "🌿"),
+            Category(id = 2L, name = "Work", emoji = "💼"),
+        )
+        val existingTasks = listOf(
+            Task(id = 10L, title = "Morning Workout", dueDate = today, dueTime = 7 * 60, categoryId = 1L),
+            Task(id = 11L, title = "Ship release", dueDate = today, dueTime = null, categoryId = 2L, completed = true, completedAt = completedAt(LocalDate.ofEpochDay(today))),
+        )
+        val existingNotes = listOf(
+            Note(id = 20L, title = "Packing List", content = "[x] Passport\n[ ] Charger", isChecklist = true),
+            Note(id = 21L, title = "Book Quote", content = "Stay hungry,\nstay foolish.", isChecklist = false),
+        )
+
+        val plan = AiPlanDraft(
+            tasks = listOf(
+                // Duplicate of #10 (extra whitespace, different casing, emoji prefix in list)
+                AiTaskDraft(title = "  morning   workout ", dueDate = today, dueTime = 7 * 60, listName = "🌿 Personal"),
+                // Duplicate of #11 (already completed today on same schedule & list)
+                AiTaskDraft(title = "Ship Release", dueDate = today, dueTime = null, listName = "Work"),
+                // New task (same title as #10, but scheduled for tomorrow!)
+                AiTaskDraft(title = "Morning Workout", dueDate = today + 1, dueTime = 7 * 60, listName = "Personal"),
+                // Intra-batch duplicate of the tomorrow task right above
+                AiTaskDraft(title = "Morning Workout", dueDate = today + 1, dueTime = 7 * 60, listName = "Personal"),
+            ),
+            notes = listOf(
+                // Duplicate of #20 even though Passport was already checked off [x] in Tidy!
+                AiNoteDraft(title = "packing list", content = "[ ] Passport\n[ ] Charger", isChecklist = true),
+                // Brand-new note
+                AiNoteDraft(title = "Project Ideas", content = "Offline sync", isChecklist = false),
+            )
+        )
+
+        val report = Repository.findAiPlanDuplicates(plan, existingTasks, existingNotes, cats, today, zone)
+        assertTrue(report.hasDuplicates)
+        assertEquals(setOf(0, 1, 3), report.duplicateTaskIndices)
+        assertEquals(setOf(0), report.duplicateNoteIndices)
+        assertEquals("3 duplicate tasks & 1 duplicate note found", report.summaryText())
     }
 }

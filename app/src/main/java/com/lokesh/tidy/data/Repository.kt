@@ -13,6 +13,7 @@ import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.DayOfWeek
+import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 
@@ -43,6 +44,23 @@ data class AiPlanDraft(
     val notes: List<AiNoteDraft>,
 ) {
     val isEmpty: Boolean get() = tasks.isEmpty() && notes.isEmpty()
+}
+
+data class AiDuplicateReport(
+    val duplicateTaskIndices: Set<Int>,
+    val duplicateNoteIndices: Set<Int>,
+) {
+    val duplicateTaskCount: Int get() = duplicateTaskIndices.size
+    val duplicateNoteCount: Int get() = duplicateNoteIndices.size
+    val hasDuplicates: Boolean get() = duplicateTaskIndices.isNotEmpty() || duplicateNoteIndices.isNotEmpty()
+
+    fun summaryText(): String {
+        val parts = buildList {
+            if (duplicateTaskCount > 0) add("$duplicateTaskCount duplicate task" + if (duplicateTaskCount == 1) "" else "s")
+            if (duplicateNoteCount > 0) add("$duplicateNoteCount duplicate note" + if (duplicateNoteCount == 1) "" else "s")
+        }
+        return parts.joinToString(" & ") + " found"
+    }
 }
 
 data class AiUndoSummary(
@@ -403,7 +421,41 @@ class Repository private constructor(private val context: Context) {
             instance ?: Repository(context.applicationContext).also { instance = it }
         }
 
+        fun parseRepeatDays(repeat: String): Set<Int> {
+            if (!repeat.startsWith("DAYS:", ignoreCase = true)) return emptySet()
+            return repeat.substringAfter(':')
+                .split(',')
+                .mapNotNull { it.trim().toIntOrNull()?.takeIf { d -> d in 1..7 } }
+                .toSortedSet()
+        }
+
+        fun encodeRepeatDays(days: Collection<Int>): String {
+            val sorted = days.filter { it in 1..7 }.distinct().sorted()
+            return if (sorted.isEmpty()) "NONE" else "DAYS:" + sorted.joinToString(",")
+        }
+
+        fun snapToSelectedDays(anchor: LocalDate, days: Set<Int>): LocalDate {
+            if (days.isEmpty() || anchor.dayOfWeek.value in days) return anchor
+            for (offset in 1L..7L) {
+                val candidate = anchor.plusDays(offset)
+                if (candidate.dayOfWeek.value in days) return candidate
+            }
+            return anchor
+        }
+
         fun nextOccurrence(from: LocalDate, repeat: String, today: LocalDate = LocalDate.now()): LocalDate {
+            val customDays = parseRepeatDays(repeat)
+            if (customDays.isNotEmpty()) {
+                var d = from
+                do {
+                    d = d.plusDays(1)
+                    var guard = 0
+                    while (d.dayOfWeek.value !in customDays && guard++ < 7) {
+                        d = d.plusDays(1)
+                    }
+                } while (d.isBefore(today))
+                return d
+            }
             var d = from
             do {
                 d = when (repeat) {
@@ -462,7 +514,7 @@ SCHEMA:
       "priority": "none | low | medium | high",
       "list": "Existing or new list name (plain text, e.g. Personal)",
       "emoji": "Optional single emoji only when creating a NEW list",
-      "repeat": "NONE | DAILY | WEEKDAYS | WEEKLY | MONTHLY | YEARLY",
+      "repeat": "NONE | DAILY | WEEKDAYS | WEEKLY | MONTHLY | YEARLY | DAYS:1,3,5 (1=Mon..7=Sun)",
       "subtasks": ["Clear step under 15-16 words"]
     }
   ],
@@ -535,8 +587,14 @@ My request:
                 }
                 val priority = parseFlexiblePriority(o.opt("priority"))
                 val rawList = o.optString("list", o.optString("category", "")).trim().takeIf { it.isNotEmpty() && !it.equals("null", true) }
-                val repeatRaw = o.optString("repeat", "NONE").trim().uppercase()
-                val repeat = if (repeatRaw in setOf("NONE", "DAILY", "WEEKDAYS", "WEEKLY", "MONTHLY", "YEARLY")) repeatRaw else "NONE"
+                val repeat = parseFlexibleRepeat(o.optString("repeat", "NONE"))
+                val repeatDays = parseRepeatDays(repeat)
+                val finalDueDate = if (repeatDays.isNotEmpty()) {
+                    val baseDate = dueDate?.let { LocalDate.ofEpochDay(it) } ?: today
+                    snapToSelectedDays(baseDate, repeatDays).toEpochDay()
+                } else {
+                    dueDate
+                }
 
                 val subsArr = o.optJSONArray("subtasks") ?: JSONArray()
                 val subtasks = (0 until subsArr.length()).mapNotNull { j ->
@@ -551,7 +609,7 @@ My request:
                     AiTaskDraft(
                         title = title,
                         notes = notes,
-                        dueDate = dueDate,
+                        dueDate = finalDueDate,
                         dueTime = dueTime,
                         reminderOffset = reminderOffset,
                         priority = priority,
@@ -687,6 +745,136 @@ My request:
                 "sage", "green", "7" -> 7
                 else -> 0
             }
+        }
+
+        internal fun parseFlexibleRepeat(raw: String?): String {
+            if (raw.isNullOrBlank()) return "NONE"
+            val upper = raw.trim().uppercase()
+            if (upper in setOf("NONE", "DAILY", "WEEKDAYS", "WEEKLY", "MONTHLY", "YEARLY")) return upper
+            if (upper == "WEEKEND" || upper == "WEEKENDS") return "DAYS:6,7"
+            if (upper.startsWith("DAYS:")) {
+                val tokens = upper.substringAfter(':').split(',', ' ', ';').map { it.trim() }.filter { it.isNotEmpty() }
+                val nums = tokens.mapNotNull { tok ->
+                    tok.toIntOrNull()?.takeIf { it in 1..7 } ?: when (tok.take(3)) {
+                        "MON" -> 1
+                        "TUE" -> 2
+                        "WED" -> 3
+                        "THU" -> 4
+                        "FRI" -> 5
+                        "SAT" -> 6
+                        "SUN" -> 7
+                        else -> null
+                    }
+                }
+                return encodeRepeatDays(nums)
+            }
+            return "NONE"
+        }
+
+        private fun normalizeTextKey(raw: String): String =
+            raw.replace("\u200B", "").trim().lowercase().replace(Regex("\\s+"), " ")
+
+        private fun normalizeNoteBodyKey(content: String, isChecklist: Boolean): String {
+            val clean = content.replace("\u200B", "").replace("\r\n", "\n").trim()
+            if (clean.isEmpty()) return ""
+            return if (isChecklist) {
+                clean.lines()
+                    .map { line ->
+                        line.trim()
+                            .removePrefix("[x] ")
+                            .removePrefix("[X] ")
+                            .removePrefix("[ ] ")
+                            .removePrefix("- [x] ")
+                            .removePrefix("- [ ] ")
+                            .removePrefix("- ")
+                            .removePrefix("* ")
+                            .trim()
+                            .lowercase()
+                            .replace(Regex("\\s+"), " ")
+                    }
+                    .filter { it.isNotEmpty() }
+                    .joinToString("\n")
+            } else {
+                clean.lines()
+                    .map { it.trim().lowercase().replace(Regex("\\s+"), " ") }
+                    .joinToString("\n")
+                    .trim()
+            }
+        }
+
+        private fun resolveMatchingCategory(rawList: String, categories: List<Category>): Category? {
+            val (_, cleanListName) = splitLeadingEmojiAndName(rawList)
+            if (cleanListName.isBlank() || cleanListName.equals("Inbox", ignoreCase = true)) return null
+            return categories.find { cat ->
+                val (_, catCleanName) = splitLeadingEmojiAndName(cat.name)
+                cat.name.equals(cleanListName, ignoreCase = true) ||
+                    catCleanName.equals(cleanListName, ignoreCase = true) ||
+                    cat.name.equals(rawList, ignoreCase = true) ||
+                    "${cat.emoji} ${cat.name}".trim().equals(rawList, ignoreCase = true)
+            }
+        }
+
+        fun findAiPlanDuplicates(
+            plan: AiPlanDraft,
+            existingTasks: List<Task>,
+            existingNotes: List<Note>,
+            existingCategories: List<Category>,
+            todayEpochDay: Long = LocalDate.now().toEpochDay(),
+            zone: ZoneId = ZoneId.systemDefault(),
+        ): AiDuplicateReport {
+            val seenTaskKeys = HashSet<String>()
+            for (t in existingTasks) {
+                val completedEpochDay = t.completedAt?.let { Instant.ofEpochMilli(it).atZone(zone).toLocalDate().toEpochDay() }
+                // Dated tasks match even if already checked off on that schedule; Someday tasks match if open or completed today.
+                val relevant = !t.completed || t.dueDate != null || completedEpochDay == todayEpochDay
+                if (!relevant) continue
+                val titleKey = normalizeTextKey(t.title.take(150))
+                if (titleKey.isEmpty()) continue
+                val catKey = t.categoryId?.let { "id:$it" } ?: "inbox"
+                val key = "$titleKey|${t.dueDate ?: "someday"}|${if (t.dueDate == null) "none" else (t.dueTime ?: "allday")}|$catKey"
+                seenTaskKeys.add(key)
+            }
+
+            val dupTaskIndices = mutableSetOf<Int>()
+            plan.tasks.forEachIndexed { idx, draft ->
+                val titleKey = normalizeTextKey(draft.title.trim().take(150))
+                if (titleKey.isEmpty()) return@forEachIndexed
+                val rawList = draft.listName?.trim().orEmpty()
+                val (_, cleanListName) = splitLeadingEmojiAndName(rawList)
+                val catKey = if (cleanListName.isBlank() || cleanListName.equals("Inbox", ignoreCase = true)) {
+                    "inbox"
+                } else {
+                    resolveMatchingCategory(rawList, existingCategories)?.let { "id:${it.id}" }
+                        ?: "new:${cleanListName.take(28).lowercase()}"
+                }
+                val effDate = draft.dueDate
+                val effTime = if (effDate == null) null else if (draft.dueTime == null && draft.reminderOffset != null) 9 * 60 else draft.dueTime
+                val key = "$titleKey|${effDate ?: "someday"}|${if (effDate == null) "none" else (effTime ?: "allday")}|$catKey"
+                if (!seenTaskKeys.add(key)) {
+                    dupTaskIndices.add(idx)
+                }
+            }
+
+            val seenNoteKeys = HashSet<String>()
+            for (n in existingNotes) {
+                val titleKey = normalizeTextKey(n.title)
+                val bodyKey = normalizeNoteBodyKey(n.content, n.isChecklist)
+                if (titleKey.isEmpty() && bodyKey.isEmpty()) continue
+                seenNoteKeys.add("$titleKey|${n.isChecklist}|$bodyKey")
+            }
+
+            val dupNoteIndices = mutableSetOf<Int>()
+            plan.notes.forEachIndexed { idx, nd ->
+                val titleKey = normalizeTextKey(nd.title)
+                val bodyKey = normalizeNoteBodyKey(nd.content, nd.isChecklist)
+                if (titleKey.isEmpty() && bodyKey.isEmpty()) return@forEachIndexed
+                val key = "$titleKey|${nd.isChecklist}|$bodyKey"
+                if (!seenNoteKeys.add(key)) {
+                    dupNoteIndices.add(idx)
+                }
+            }
+
+            return AiDuplicateReport(dupTaskIndices, dupNoteIndices)
         }
     }
 }

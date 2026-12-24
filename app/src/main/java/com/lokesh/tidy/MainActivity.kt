@@ -50,10 +50,12 @@ import com.lokesh.tidy.data.Repository
 import com.lokesh.tidy.data.TaskWithSubtasks
 import com.lokesh.tidy.reminder.Reminders
 import com.lokesh.tidy.ui.AppViewModel
+import com.lokesh.tidy.ui.Dates
 import com.lokesh.tidy.ui.components.AmbientBackground
 import com.lokesh.tidy.ui.components.glass
 import com.lokesh.tidy.ui.screens.*
 import com.lokesh.tidy.ui.theme.TidyTheme
+import com.lokesh.tidy.ui.theme.rememberTidyHaptics
 import com.lokesh.tidy.ui.theme.tidy
 import com.lokesh.tidy.widget.WidgetUpdater
 import kotlinx.coroutines.Dispatchers
@@ -81,6 +83,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        Dates.sync24Hour(this)
         Reminders.ensureChannel(this)
         Reminders.scheduleMidnight(this)
         lifecycleScope.launch(Dispatchers.IO) { WidgetUpdater.updateAll(this@MainActivity) }
@@ -99,6 +102,11 @@ class MainActivity : ComponentActivity() {
                 TidyApp(vm, s, pendingIntent)
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        Dates.sync24Hour(this)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -160,7 +168,7 @@ fun TidyApp(vm: AppViewModel, s: com.lokesh.tidy.data.AppSettings, pendingIntent
     val tasks by vm.tasks.collectAsStateWithLifecycle()
     val categories by vm.categories.collectAsStateWithLifecycle()
     val notes by vm.notes.collectAsStateWithLifecycle()
-    val haptic = LocalHapticFeedback.current
+    val haptics = rememberTidyHaptics()
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
     var snackbarJob by remember { mutableStateOf<Job?>(null) }
@@ -349,7 +357,7 @@ fun TidyApp(vm: AppViewModel, s: com.lokesh.tidy.data.AppSettings, pendingIntent
     }
 
     fun toggle(task: com.lokesh.tidy.data.Task) {
-        if (s.haptics) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        haptics.tick()
         vm.setDone(task.id, !task.completed)
     }
     fun deleteWithUndo(item: TaskWithSubtasks) {
@@ -385,6 +393,7 @@ fun TidyApp(vm: AppViewModel, s: com.lokesh.tidy.data.AppSettings, pendingIntent
                     )
                     1 -> CalendarScreen(
                         tasks = tasks, categories = categories, selected = calendarDay,
+                        weekStartPref = s.weekStart,
                         resetToTodayTrigger = calendarResetTrigger,
                         onSelect = { calendarDay = it },
                         onToggle = ::toggle, onOpen = { editingTask = it }, onDelete = ::deleteWithUndo,
@@ -399,12 +408,12 @@ fun TidyApp(vm: AppViewModel, s: com.lokesh.tidy.data.AppSettings, pendingIntent
                         onActiveColorFilterChange = { activeNoteColorFilter = it },
                         onOpen = { editingNote = it; overlay = Overlay.Note },
                         onTogglePin = {
-                            if (s.haptics) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            haptics.tick()
                             vm.saveNote(it.copy(pinned = !it.pinned))
                         },
                         onReorder = { vm.reorderNotes(it) }
                     )
-                    else -> StatsScreen(tasks, categories)
+                    else -> StatsScreen(tasks, categories, weekStartPref = s.weekStart)
                 }
             }
         }
@@ -438,7 +447,7 @@ fun TidyApp(vm: AppViewModel, s: com.lokesh.tidy.data.AppSettings, pendingIntent
                     .clip(CircleShape)
                     .background(Brush.linearGradient(listOf(t.accentStrong, t.accent.partner)))
                     .clickable {
-                        if (s.haptics) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        haptics.tick()
                         if (tab == 2) {
                             // Pre-select the active filtered colour on Notes screen if one is active (#8)
                             editingNote = Note(colorIndex = activeNoteColorFilter ?: 0)
@@ -501,7 +510,7 @@ fun TidyApp(vm: AppViewModel, s: com.lokesh.tidy.data.AppSettings, pendingIntent
                         key(n.id, n.createdAt) {
                             NoteEditor(
                                 initial = n,
-                                onSave = { vm.saveNote(it) },
+                                onSave = { saved, onId -> vm.saveNote(saved, onId) },
                                 onDelete = { del ->
                                     vm.deleteNote(del)
                                     showUndoSnackbar("Note deleted") { vm.restoreNote(del) }
@@ -542,6 +551,7 @@ fun TidyApp(vm: AppViewModel, s: com.lokesh.tidy.data.AppSettings, pendingIntent
             defaultDate = resolvedDefaultDate,
             defaultCategory = resolvedDefaultCat,
             defaultPriority = s.lastPriority,
+            weekStartPref = s.weekStart,
             onSave = { task, subs -> vm.saveTask(task, subs); clearNewTaskState() },
             onDelete = { _ -> editingTask?.let { deleteWithUndo(it) }; clearNewTaskState() },
             onDismiss = { clearNewTaskState() },

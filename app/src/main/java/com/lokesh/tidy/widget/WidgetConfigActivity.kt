@@ -17,6 +17,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Wallpaper
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -102,13 +103,16 @@ private fun ConfigScreen(
 
     var previewRect by remember { mutableStateOf(Rect.Zero) }
     val previewCornerPx = with(LocalDensity.current) { 30.dp.toPx() }
+    /** 0 = Live wallpaper cutout, 1 = Soft light backdrop, 2 = Deep dark backdrop (fallback for Xiaomi/Vivo or contrast check) */
+    var previewBgMode by remember { mutableIntStateOf(0) }
+    val sysWidgetRad = remember(ctx) { WidgetArt.systemWidgetRadiusDp(ctx) }
 
     Box(Modifier.fillMaxSize()) {
-        // Ambient background with a rounded cutout at previewRect so the real device home-screen wallpaper shines through
+        // Ambient background with a rounded cutout at previewRect when previewBgMode == 0 so the real device home-screen wallpaper shines through
         AmbientBackground(
             modifier = Modifier.drawWithContent {
                 val r = previewRect
-                if (r != Rect.Zero) {
+                if (previewBgMode == 0 && r != Rect.Zero) {
                     val hole = Path().apply {
                         addRoundRect(RoundRect(r, CornerRadius(previewCornerPx, previewCornerPx)))
                     }
@@ -122,7 +126,7 @@ private fun ConfigScreen(
         ) {}
 
         Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
-            // Live preview directly over the device's real home-screen wallpaper
+            // Live preview directly over the device's real home-screen wallpaper (with 1-tap backdrop fallback for ROMs that hide wallpaper)
             Box(
                 Modifier
                     .fillMaxWidth()
@@ -134,10 +138,40 @@ private fun ConfigScreen(
                         previewRect = Rect(pos.x, pos.y, pos.x + sz.width, pos.y + sz.height)
                     }
                     .clip(RoundedCornerShape(30.dp))
+                    .then(
+                        when (previewBgMode) {
+                            1 -> Modifier.background(Brush.linearGradient(listOf(Color(0xFFE9E4F0), Color(0xFFD3CCE3))))
+                            2 -> Modifier.background(Brush.linearGradient(listOf(Color(0xFF14151C), Color(0xFF232533))))
+                            else -> Modifier
+                        }
+                    )
                     .border(1.dp, t.divider, RoundedCornerShape(30.dp)),
                 contentAlignment = Alignment.Center
             ) {
                 WidgetPreview(cfg, kind, visibleNotes, categories)
+                Row(
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(10.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(Color.Black.copy(alpha = 0.42f))
+                        .clickable { previewBgMode = (previewBgMode + 1) % 3 }
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Rounded.Wallpaper, null, tint = Color.White, modifier = Modifier.size(13.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        when (previewBgMode) {
+                            1 -> "Light bg"
+                            2 -> "Dark bg"
+                            else -> "Wallpaper"
+                        },
+                        color = Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
             }
 
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 18.dp)) {
@@ -208,6 +242,34 @@ private fun ConfigScreen(
                     Slider(cfg.opacity.toFloat(), { cfg = cfg.copy(opacity = it.roundToInt()) }, valueRange = 20f..100f)
                 }
                 Section(if (kind == WidgetKind.QUICK) "Shape radius · ${cfg.radius} dp" else "Corner radius · ${cfg.radius} dp") {
+                    if (kind != WidgetKind.QUICK && sysWidgetRad != null) {
+                        val clampedSys = sysWidgetRad.coerceIn(8, 38)
+                        Row(
+                            Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                if (cfg.radius < clampedSys) "Launcher clips outer corners at $clampedSys dp"
+                                else "Launcher corner radius: $clampedSys dp",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = t.textMuted,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (cfg.radius != clampedSys) {
+                                Text(
+                                    "Match system",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = t.accentStrong,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(t.accentSoft)
+                                        .clickable { cfg = cfg.copy(radius = clampedSys) }
+                                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
+                    }
                     Slider(
                         value = cfg.radius.toFloat(),
                         onValueChange = { cfg = cfg.copy(radius = it.roundToInt()) },

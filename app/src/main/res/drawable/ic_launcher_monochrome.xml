@@ -1,0 +1,22 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Clean squircle frame centered at (54, 54): x=30..78, y=30..78 -->
+    <path
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="4.2"
+        android:pathData="M44,30h20a14,14 0 0,1 14,14v20a14,14 0 0,1 -14,14h-20a14,14 0 0,1 -14,-14v-20a14,14 0 0,1 14,-14z"/>
+    <!-- Centered checkmark -->
+    <path
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="6.2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M41.5,54.5 L50.0,62.8 L66.5,45.5"/>
+    <!-- 4-point sparkle accent -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M67,33.5 C67.5,36.4 68.6,37.5 71.5,38 C68.6,38.5 67.5,39.6 67,42.5 C66.5,39.6 65.4,38.5 62.5,38 C65.4,37.5 66.5,36.4 67,33.5 Z"/>
+</vector>

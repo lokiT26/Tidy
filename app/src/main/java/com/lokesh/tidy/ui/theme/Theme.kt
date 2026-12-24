@@ -1,5 +1,6 @@
 package com.lokesh.tidy.ui.theme
 
+import android.view.HapticFeedbackConstants
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
@@ -8,9 +9,11 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
@@ -65,6 +68,31 @@ data class TidyColors(
 )
 
 val LocalTidy = staticCompositionLocalOf { lightTidy(Palette.accents[0]) }
+val LocalHapticsEnabled = staticCompositionLocalOf { true }
+
+class TidyHaptics(
+    private val enabled: Boolean,
+    private val view: android.view.View,
+) {
+    /** Light tactile tick for taps, checkboxes, chips, and step swaps (gentle on all motors). */
+    fun tick() {
+        if (!enabled) return
+        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+    }
+
+    /** Stronger pulse for long-press drag start or swipe threshold latch. */
+    fun heavy() {
+        if (!enabled) return
+        view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+    }
+}
+
+@Composable
+fun rememberTidyHaptics(): TidyHaptics {
+    val enabled = LocalHapticsEnabled.current
+    val view = LocalView.current
+    return remember(enabled, view) { TidyHaptics(enabled, view) }
+}
 
 fun lightTidy(a: Accent) = TidyColors(
     dark = false,
@@ -101,7 +129,10 @@ fun TidyTheme(settings: AppSettings, content: @Composable () -> Unit) {
         surfaceVariant = t.cardAlt, onSurfaceVariant = t.textMuted, outline = t.divider, outlineVariant = t.divider,
         surfaceContainerHigh = t.card, surfaceContainer = t.card, surfaceContainerLow = t.card, surfaceContainerHighest = t.cardAlt,
     )
-    CompositionLocalProvider(LocalTidy provides t) {
+    CompositionLocalProvider(
+        LocalTidy provides t,
+        LocalHapticsEnabled provides settings.haptics,
+    ) {
         MaterialTheme(colorScheme = scheme, typography = TidyType, content = content)
     }
 }

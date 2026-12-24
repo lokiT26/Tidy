@@ -34,6 +34,7 @@ import com.lokesh.tidy.data.TaskWithSubtasks
 import com.lokesh.tidy.ui.Dates
 import com.lokesh.tidy.ui.components.*
 import com.lokesh.tidy.ui.theme.Palette
+import com.lokesh.tidy.ui.theme.rememberTidyHaptics
 import com.lokesh.tidy.ui.theme.tidy
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
@@ -51,6 +52,7 @@ fun CalendarScreen(
     tasks: List<TaskWithSubtasks>,
     categories: List<Category>,
     selected: LocalDate,
+    weekStartPref: Int = 0,
     resetToTodayTrigger: Int = 0,
     onSelect: (LocalDate) -> Unit,
     onToggle: (Task) -> Unit,
@@ -60,7 +62,9 @@ fun CalendarScreen(
     onReorder: (List<Task>) -> Unit,
 ) {
     val t = tidy
-    val haptic = LocalHapticFeedback.current
+    val haptics = rememberTidyHaptics()
+    val firstDay = remember(weekStartPref) { Dates.firstDayOfWeek(weekStartPref) }
+    val orderedDays = remember(firstDay) { Dates.orderedDaysOfWeek(firstDay) }
     var monthView by rememberSaveable { mutableStateOf(false) }
     val catMap = remember(categories) { categories.associateBy { it.id } }
     val byDay = remember(tasks) { tasks.filter { it.task.dueDate != null }.groupBy { it.task.dueDate!! } }
@@ -129,14 +133,14 @@ fun CalendarScreen(
             val ti = allDay.indexOfFirst { "a_${it.task.id}" == tk }
             if (fi >= 0 && ti >= 0 && !allDay[fi].task.completed && !allDay[ti].task.completed) {
                 allDay = allDay.toMutableList().apply { add(ti, removeAt(fi)) }
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                haptics.tick()
             }
         } else if (fk.startsWith("t_") && tk.startsWith("t_")) {
             val fi = timed.indexOfFirst { "t_${it.task.id}" == fk }
             val ti = timed.indexOfFirst { "t_${it.task.id}" == tk }
             if (fi >= 0 && ti >= 0 && !timed[fi].task.completed && !timed[ti].task.completed && timed[fi].task.dueTime == timed[ti].task.dueTime) {
                 timed = timed.toMutableList().apply { add(ti, removeAt(fi)) }
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                haptics.tick()
             }
         }
     }
@@ -171,7 +175,7 @@ fun CalendarScreen(
                     .animateContentSize()
             ) {
                 Row(Modifier.fillMaxWidth()) {
-                    DayOfWeek.entries.forEach {
+                    orderedDays.forEach {
                         Text(it.getDisplayName(TextStyle.NARROW, Locale.getDefault()), Modifier.weight(1f), textAlign = TextAlign.Center,
                             style = MaterialTheme.typography.labelSmall, color = t.textFaint)
                     }
@@ -179,11 +183,11 @@ fun CalendarScreen(
                 Spacer(Modifier.height(6.dp))
                 val weeks: List<List<LocalDate>> = if (monthView) {
                     val ym = YearMonth.from(selected)
-                    val first = ym.atDay(1).let { it.minusDays((it.dayOfWeek.value - 1).toLong()) }
-                    val last = ym.atEndOfMonth().let { it.plusDays((7 - it.dayOfWeek.value).toLong()) }
+                    val first = Dates.weekStart(ym.atDay(1), firstDay)
+                    val last = Dates.weekStart(ym.atEndOfMonth(), firstDay).plusDays(6)
                     generateSequence(first) { it.plusDays(1) }.takeWhile { !it.isAfter(last) }.toList().chunked(7)
                 } else {
-                    val start = selected.minusDays((selected.dayOfWeek.value - 1).toLong())
+                    val start = Dates.weekStart(selected, firstDay)
                     listOf((0..6).map { start.plusDays(it.toLong()) })
                 }
                 weeks.forEach { week ->
@@ -243,7 +247,7 @@ fun CalendarScreen(
                                 .longPressDraggableHandle(
                                     onDragStarted = {
                                         activeGroup = "allday"
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        haptics.heavy()
                                     },
                                     onDragStopped = {
                                         activeGroup = null
@@ -273,7 +277,7 @@ fun CalendarScreen(
                                     onDragStarted = {
                                         activeGroup = "timed"
                                         activeTime = item.task.dueTime
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        haptics.heavy()
                                     },
                                     onDragStopped = {
                                         activeGroup = null
@@ -286,7 +290,9 @@ fun CalendarScreen(
                         Column(Modifier.width(62.dp).padding(top = 14.dp), horizontalAlignment = Alignment.Start) {
                             val (time, ampm) = Dates.time(item.task.dueTime!!).split(" ").let { it[0] to it.getOrElse(1) { "" } }
                             Text(time, style = MaterialTheme.typography.titleSmall, color = if (past) t.textFaint else t.text)
-                            Text(ampm, style = MaterialTheme.typography.labelSmall, color = t.textFaint)
+                            if (ampm.isNotEmpty()) {
+                                Text(ampm, style = MaterialTheme.typography.labelSmall, color = t.textFaint)
+                            }
                         }
                         Box(Modifier.width(20.dp).fillMaxHeight()) {
                             Box(Modifier.align(Alignment.TopCenter).padding(top = 18.dp).size(10.dp).clip(CircleShape)

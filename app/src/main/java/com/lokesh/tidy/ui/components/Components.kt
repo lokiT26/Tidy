@@ -29,7 +29,6 @@ import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
@@ -42,6 +41,7 @@ import com.lokesh.tidy.data.Subtask
 import com.lokesh.tidy.data.TaskWithSubtasks
 import com.lokesh.tidy.ui.Dates
 import com.lokesh.tidy.ui.theme.Palette
+import com.lokesh.tidy.ui.theme.rememberTidyHaptics
 import com.lokesh.tidy.ui.theme.tidy
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -103,14 +103,14 @@ fun ProgressRing(progress: Float, modifier: Modifier = Modifier, stroke: Dp = 10
 @Composable
 fun TidyCheckbox(checked: Boolean, color: Color, onToggle: () -> Unit, size: Dp = 26.dp) {
     val t = tidy
-    val haptic = LocalHapticFeedback.current
+    val haptics = rememberTidyHaptics()
     val fill by animateFloatAsState(if (checked) 1f else 0f, spring(dampingRatio = 0.55f, stiffness = 500f), label = "fill")
     val ringColor = if (color == Palette.priority[0]) t.textFaint else color
     Box(
         Modifier
             .size(size + 14.dp)
             .clip(CircleShape)
-            .clickable { haptic.performHapticFeedback(HapticFeedbackType.LongPress); onToggle() },
+            .clickable { haptics.tick(); onToggle() },
         contentAlignment = Alignment.Center
     ) {
         Canvas(Modifier.size(size)) {
@@ -247,7 +247,7 @@ fun SwipeableTaskCard(
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
-    val haptic = LocalHapticFeedback.current
+    val haptics = rememberTidyHaptics()
     val scope = rememberCoroutineScope()
     val currentOnToggle by rememberUpdatedState(onToggle)
     val currentOnDelete by rememberUpdatedState(onDelete)
@@ -278,7 +278,7 @@ fun SwipeableTaskCard(
         val crossedRight = next >= completeThresholdPx
         if (crossedRight != armedRight) {
             armedRight = crossedRight
-            if (crossedRight) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            if (crossedRight) haptics.heavy()
         }
     }
 
@@ -325,7 +325,7 @@ fun SwipeableTaskCard(
                         .clip(RoundedCornerShape(18.dp))
                         .background(Palette.danger)
                         .clickable {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            haptics.tick()
                             deleteRevealed = false
                             scope.launch { offsetX.snapTo(0f) }
                             currentOnDelete()
@@ -358,7 +358,7 @@ fun SwipeableTaskCard(
                                 offsetX.animateTo(0f, spring(dampingRatio = 0.75f, stiffness = 500f))
                             }
                             cur <= deleteRevealPx * 0.55f || (cur < -24f && velocity < -700f) -> {
-                                if (!deleteRevealed) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                if (!deleteRevealed) haptics.tick()
                                 deleteRevealed = true
                                 offsetX.animateTo(deleteRevealPx, spring(dampingRatio = 0.8f, stiffness = 520f))
                             }
@@ -405,7 +405,7 @@ fun ConfirmDeleteButton(
     modifier: Modifier = Modifier,
     iconTint: Color = Palette.danger,
 ) {
-    val haptic = LocalHapticFeedback.current
+    val haptics = rememberTidyHaptics()
     var armed by remember { mutableStateOf(false) }
     LaunchedEffect(armed) {
         if (armed) {
@@ -418,7 +418,7 @@ fun ConfirmDeleteButton(
             .clip(RoundedCornerShape(50))
             .background(if (armed) Palette.danger else Color.Transparent)
             .clickable {
-                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                haptics.tick()
                 if (armed) {
                     armed = false
                     onConfirmDelete()

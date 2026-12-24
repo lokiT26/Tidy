@@ -26,6 +26,7 @@ import androidx.compose.ui.unit.sp
 import com.lokesh.tidy.data.Category
 import com.lokesh.tidy.data.Repository
 import com.lokesh.tidy.data.TaskWithSubtasks
+import com.lokesh.tidy.ui.Dates
 import com.lokesh.tidy.ui.theme.Palette
 import com.lokesh.tidy.ui.theme.tidy
 import java.time.Instant
@@ -35,7 +36,7 @@ import java.time.format.TextStyle
 import java.util.Locale
 
 @Composable
-fun StatsScreen(tasks: List<TaskWithSubtasks>, categories: List<Category>) {
+fun StatsScreen(tasks: List<TaskWithSubtasks>, categories: List<Category>, weekStartPref: Int = 0) {
     val t = tidy
     val zone = ZoneId.systemDefault()
     val all = tasks.map { it.task }
@@ -96,7 +97,8 @@ fun StatsScreen(tasks: List<TaskWithSubtasks>, categories: List<Category>) {
             Text("Last 18 weeks", style = MaterialTheme.typography.bodySmall, color = t.textMuted)
             Spacer(Modifier.height(14.dp))
             val weeks = 18
-            val start = today.minusDays((today.dayOfWeek.value - 1).toLong()).minusWeeks((weeks - 1).toLong())
+            val firstDay = Dates.firstDayOfWeek(weekStartPref)
+            val start = Dates.weekStart(today, firstDay).minusWeeks((weeks - 1).toLong())
             val empty = t.cardAlt
             val accent = t.accentStrong
             Canvas(Modifier.fillMaxWidth().aspectRatio(weeks / 7f)) {

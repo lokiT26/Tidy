@@ -1,6 +1,7 @@
 package com.lokesh.tidy.ui.screens
 
 import android.Manifest
+import android.app.AlarmManager
 import android.appwidget.AppWidgetManager
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -69,6 +70,7 @@ import com.lokesh.tidy.ui.AppViewModel
 import com.lokesh.tidy.ui.Dates
 import com.lokesh.tidy.ui.components.IconBubble
 import com.lokesh.tidy.ui.theme.Palette
+import com.lokesh.tidy.ui.theme.rememberTidyHaptics
 import com.lokesh.tidy.ui.theme.tidy
 import com.lokesh.tidy.widget.WidgetConfigActivity
 import com.lokesh.tidy.widget.WidgetKind
@@ -81,7 +83,7 @@ import java.time.LocalDate
 fun SettingsScreen(vm: AppViewModel, s: AppSettings, categories: List<Category>, onEditCategory: (Category?) -> Unit, onBack: () -> Unit) {
     val t = tidy
     val ctx = LocalContext.current
-    val haptic = LocalHapticFeedback.current
+    val haptics = rememberTidyHaptics()
     val scope = rememberCoroutineScope()
     val allTasks by vm.tasks.collectAsStateWithLifecycle()
     BackHandler(onBack = onBack)
@@ -172,6 +174,29 @@ fun SettingsScreen(vm: AppViewModel, s: AppSettings, categories: List<Category>,
             }
             Toggle(Icons.Rounded.Brightness2, "Pure black (AMOLED)", "Deeper blacks in dark mode", s.amoled) { vm.setAmoled(it) }
             Toggle(Icons.Rounded.Celebration, "Confetti", "Celebrate when you finish the day", s.confetti) { vm.setConfetti(it) }
+            Toggle(Icons.Rounded.Vibration, "Haptic feedback", "Subtle vibration on taps and gestures", s.haptics) { vm.setHaptics(it) }
+
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                Text("Start week on", style = MaterialTheme.typography.labelMedium, color = t.textMuted)
+                Spacer(Modifier.height(8.dp))
+                val weekOptions = listOf(0 to "System", 1 to "Monday", 7 to "Sunday")
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(t.cardAlt).padding(4.dp)) {
+                    weekOptions.forEach { (code, label) ->
+                        val sel = s.weekStart == code
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (sel) t.card else Color.Transparent)
+                                .clickable { haptics.tick(); vm.setWeekStart(code) }
+                                .padding(vertical = 9.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(label, style = MaterialTheme.typography.labelLarge, color = if (sel) t.accentStrong else t.textMuted)
+                        }
+                    }
+                }
+            }
 
             Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
                 Text(
@@ -221,7 +246,7 @@ fun SettingsScreen(vm: AppViewModel, s: AppSettings, categories: List<Category>,
                                     onDragStart = {
                                         draggingCatId = c.id
                                         dragOffsetY = 0f
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        haptics.heavy()
                                     },
                                     onDragEnd = {
                                         draggingCatId = null
@@ -244,13 +269,13 @@ fun SettingsScreen(vm: AppViewModel, s: AppSettings, categories: List<Category>,
                                                     add(curIdx + 1, removeAt(curIdx))
                                                 }
                                                 dragOffsetY -= step
-                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                haptics.tick()
                                             } else if (dragOffsetY < -step * 0.65f && curIdx > 0) {
                                                 localCategories = localCategories.toMutableList().apply {
                                                     add(curIdx - 1, removeAt(curIdx))
                                                 }
                                                 dragOffsetY += step
-                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                haptics.tick()
                                             }
                                         }
                                     }
@@ -302,13 +327,34 @@ fun SettingsScreen(vm: AppViewModel, s: AppSettings, categories: List<Category>,
 
         Group("Notifications") {
             val lifecycleOwner = LocalLifecycleOwner.current
+            fun checkExactAllowed(): Boolean =
+                Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+                    ctx.getSystemService(AlarmManager::class.java)?.canScheduleExactAlarms() != false
+
             var batteryUnrestricted by remember {
                 mutableStateOf(ctx.getSystemService(PowerManager::class.java)?.isIgnoringBatteryOptimizations(ctx.packageName) ?: true)
+            }
+            var exactAlarmsAllowed by remember { mutableStateOf(checkExactAllowed()) }
+            val brandLabel = remember {
+                val raw = Build.MANUFACTURER?.trim().orEmpty()
+                when {
+                    raw.equals("samsung", true) -> "Samsung"
+                    raw.equals("xiaomi", true) || raw.equals("redmi", true) || raw.equals("poco", true) -> "Xiaomi / HyperOS"
+                    raw.equals("oneplus", true) -> "OnePlus"
+                    raw.equals("oppo", true) || raw.equals("realme", true) -> raw.lowercase().replaceFirstChar { it.uppercase() }
+                    raw.equals("vivo", true) || raw.equals("iqoo", true) -> "Vivo"
+                    raw.equals("nothing", true) -> "Nothing OS"
+                    raw.equals("motorola", true) -> "Motorola"
+                    raw.equals("google", true) -> "Android"
+                    raw.isNotBlank() -> raw.lowercase().replaceFirstChar { it.uppercase() }
+                    else -> "your device"
+                }
             }
             DisposableEffect(lifecycleOwner) {
                 val obs = LifecycleEventObserver { _, ev ->
                     if (ev == Lifecycle.Event.ON_RESUME) {
                         batteryUnrestricted = ctx.getSystemService(PowerManager::class.java)?.isIgnoringBatteryOptimizations(ctx.packageName) ?: true
+                        exactAlarmsAllowed = checkExactAllowed()
                     }
                 }
                 lifecycleOwner.lifecycle.addObserver(obs)
@@ -317,12 +363,27 @@ fun SettingsScreen(vm: AppViewModel, s: AppSettings, categories: List<Category>,
 
             if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
                 Item(Icons.Rounded.NotificationsActive, "Allow notifications", "Needed for reminders") { notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
-            if (!batteryUnrestricted) {
-                Item(Icons.Rounded.BatteryChargingFull, "Unrestricted background", "Recommended so Samsung doesn't delay reminders") {
+            if (!exactAlarmsAllowed && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                Item(Icons.Rounded.AlarmOn, "Allow exact reminders", "Needed so reminders fire at the exact minute") {
                     runCatching {
-                        ctx.startActivity(Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                        ctx.startActivity(
+                            Intent(
+                                android.provider.Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                                Uri.parse("package:${ctx.packageName}")
+                            )
+                        )
                     }.onFailure {
-                        ctx.startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:${ctx.packageName}")))
+                        ctx.startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${ctx.packageName}")))
+                    }
+                }
+            }
+            if (!batteryUnrestricted) {
+                Item(Icons.Rounded.BatteryChargingFull, "Unrestricted background", "Recommended so $brandLabel doesn't delay reminders") {
+                    Toast.makeText(ctx, "Open Battery → select Unrestricted", Toast.LENGTH_SHORT).show()
+                    runCatching {
+                        ctx.startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${ctx.packageName}")))
+                    }.onFailure {
+                        ctx.startActivity(Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
                     }
                 }
             }
@@ -347,7 +408,7 @@ fun SettingsScreen(vm: AppViewModel, s: AppSettings, categories: List<Category>,
             Item(Icons.Rounded.CloudDownload, "Restore backup", "Replaces current data") { importLauncher.launch(arrayOf("application/json", "*/*")) }
         }
 
-        val pkgVersion = remember { runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull() ?: "1.7.2" }
+        val pkgVersion = remember { runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull() ?: "1.7.4" }
         val footerTextColor = t.textMuted.copy(alpha = 0.80f)
         val separatorDotColor = t.accentStrong.copy(alpha = if (t.dark) 0.90f else 0.82f)
         Row(
@@ -411,7 +472,7 @@ fun SettingsScreen(vm: AppViewModel, s: AppSettings, categories: List<Category>,
         )
     }
     if (showContactDialog) {
-        val pkgVersion = remember { runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull() ?: "1.7.2" }
+        val pkgVersion = remember { runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull() ?: "1.7.4" }
         ContactFeedbackDialog(
             pkgVersion = pkgVersion,
             onDismiss = { showContactDialog = false }
@@ -572,8 +633,11 @@ fun AiPlanImportSheet(
     val t = tidy
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
+    val allTasks by vm.tasks.collectAsStateWithLifecycle()
+    val allNotes by vm.notes.collectAsStateWithLifecycle()
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var previewDraft by remember(initialDraft) { mutableStateOf(initialDraft) }
+    var skipDuplicates by remember(initialDraft) { mutableStateOf(true) }
     var uniformListOrigin by remember(initialDraft) {
         mutableStateOf(
             initialDraft?.tasks?.takeIf { list ->
@@ -589,6 +653,7 @@ fun AiPlanImportSheet(
 
     fun loadNewPreview(parsed: AiPlanDraft) {
         previewDraft = parsed
+        skipDuplicates = true
         uniformListOrigin = parsed.tasks.takeIf { list ->
             list.isNotEmpty() && list.map { Repository.splitLeadingEmojiAndName(it.listName.orEmpty()).second.lowercase() }.distinct().size == 1
         }?.first()?.let { first ->
@@ -644,6 +709,24 @@ fun AiPlanImportSheet(
 
             val draft = previewDraft
             if (draft != null) {
+                val dupReport = remember(draft, allTasks, allNotes, categories) {
+                    Repository.findAiPlanDuplicates(
+                        plan = draft,
+                        existingTasks = allTasks.map { it.task },
+                        existingNotes = allNotes,
+                        existingCategories = categories,
+                    )
+                }
+                val effectiveDraft = remember(draft, dupReport, skipDuplicates) {
+                    if (skipDuplicates && dupReport.hasDuplicates) {
+                        AiPlanDraft(
+                            tasks = draft.tasks.filterIndexed { idx, _ -> idx !in dupReport.duplicateTaskIndices },
+                            notes = draft.notes.filterIndexed { idx, _ -> idx !in dupReport.duplicateNoteIndices },
+                        )
+                    } else {
+                        draft
+                    }
+                }
                 Box(
                     Modifier
                         .fillMaxWidth()
@@ -652,16 +735,51 @@ fun AiPlanImportSheet(
                         .padding(14.dp)
                 ) {
                     val parts = buildList {
-                        if (draft.tasks.isNotEmpty()) add("${draft.tasks.size} task" + if (draft.tasks.size == 1) "" else "s")
-                        if (draft.notes.isNotEmpty()) add("${draft.notes.size} note" + if (draft.notes.size == 1) "" else "s")
+                        if (effectiveDraft.tasks.isNotEmpty()) add("${effectiveDraft.tasks.size} task" + if (effectiveDraft.tasks.size == 1) "" else "s")
+                        if (effectiveDraft.notes.isNotEmpty()) add("${effectiveDraft.notes.size} note" + if (effectiveDraft.notes.size == 1) "" else "s")
                     }
                     Text(
-                        "Ready to add ${parts.joinToString(" & ")}",
+                        if (parts.isEmpty()) "All items in this plan are already in Tidy"
+                        else "Ready to add ${parts.joinToString(" & ")}",
                         style = MaterialTheme.typography.titleSmall,
                         color = t.accentStrong
                     )
                 }
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(10.dp))
+
+                if (dupReport.hasDuplicates) {
+                    val warnColor = if (t.dark) Color(0xFFFFB74D) else Color(0xFFD97706)
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(warnColor.copy(alpha = if (t.dark) 0.14f else 0.10f))
+                            .border(1.dp, warnColor.copy(alpha = 0.28f), RoundedCornerShape(18.dp))
+                            .padding(14.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.WarningAmber, null, tint = warnColor, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                dupReport.summaryText(),
+                                style = MaterialTheme.typography.titleSmall,
+                                color = t.text
+                            )
+                        }
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            "Matched existing items with the same title, schedule, and list.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = t.textMuted
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OptionPill("Skip duplicates", Icons.Rounded.FilterAlt, skipDuplicates) { skipDuplicates = true }
+                            OptionPill("Add duplicates", Icons.Rounded.LibraryAdd, !skipDuplicates) { skipDuplicates = false }
+                        }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                }
 
                 if (draft.tasks.isNotEmpty()) {
                     val uniformOrigin = uniformListOrigin
@@ -742,19 +860,32 @@ fun AiPlanImportSheet(
 
                     Text("TASKS (${draft.tasks.size})", style = MaterialTheme.typography.labelSmall, color = t.textMuted)
                     Spacer(Modifier.height(6.dp))
-                    draft.tasks.take(12).forEach { td ->
+                    draft.tasks.take(12).forEachIndexed { idx, td ->
+                        val isDup = idx in dupReport.duplicateTaskIndices
                         Column(
                             Modifier
                                 .fillMaxWidth()
                                 .padding(vertical = 3.dp)
+                                .graphicsLayer { alpha = if (isDup && skipDuplicates) 0.52f else 1f }
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(t.cardAlt)
                                 .padding(horizontal = 12.dp, vertical = 9.dp)
                         ) {
-                            Text(td.title, style = MaterialTheme.typography.bodyMedium, color = t.text)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(td.title, style = MaterialTheme.typography.bodyMedium, color = t.text, modifier = Modifier.weight(1f))
+                                if (isDup) {
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        if (skipDuplicates) "Skipped" else "Duplicate",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = t.accentStrong
+                                    )
+                                }
+                            }
                             val meta = buildList {
                                 td.dueDate?.let { add(Dates.label(it)) }
                                 td.dueTime?.let { add(Dates.time(it)) }
+                                if (td.repeat != "NONE") add("↻ ${Dates.repeatLabel(td.repeat)}")
                                 td.reminderOffset?.let { add("🔔 ${Dates.reminderLabel(it)}") }
                                 td.listName?.let { add(it) }
                                 if (td.subtasks.isNotEmpty()) add("+${td.subtasks.size} steps")
@@ -773,20 +904,33 @@ fun AiPlanImportSheet(
                 if (draft.notes.isNotEmpty()) {
                     Text("NOTES (${draft.notes.size})", style = MaterialTheme.typography.labelSmall, color = t.textMuted)
                     Spacer(Modifier.height(6.dp))
-                    draft.notes.take(8).forEach { nd ->
+                    draft.notes.take(8).forEachIndexed { idx, nd ->
+                        val isDup = idx in dupReport.duplicateNoteIndices
                         Column(
                             Modifier
                                 .fillMaxWidth()
                                 .padding(vertical = 3.dp)
+                                .graphicsLayer { alpha = if (isDup && skipDuplicates) 0.52f else 1f }
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(t.cardAlt)
                                 .padding(horizontal = 12.dp, vertical = 9.dp)
                         ) {
-                            Text(
-                                nd.title.ifBlank { nd.content.lines().firstOrNull()?.removePrefix("[ ] ") ?: "Note" },
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = t.text
-                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    nd.title.ifBlank { nd.content.lines().firstOrNull()?.removePrefix("[ ] ") ?: "Note" },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = t.text,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (isDup) {
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        if (skipDuplicates) "Skipped" else "Duplicate",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = t.accentStrong
+                                    )
+                                }
+                            }
                             Text(
                                 if (nd.isChecklist) "Checklist note" else "Text note",
                                 style = MaterialTheme.typography.labelSmall,
@@ -797,6 +941,15 @@ fun AiPlanImportSheet(
                     Spacer(Modifier.height(12.dp))
                 }
 
+                val newTotalCount = effectiveDraft.tasks.size + effectiveDraft.notes.size
+                val allTotalCount = draft.tasks.size + draft.notes.size
+                val addBtnText = when {
+                    effectiveDraft.isEmpty -> "All items already exist"
+                    dupReport.hasDuplicates && skipDuplicates -> "Add $newTotalCount new to Tidy"
+                    dupReport.hasDuplicates && !skipDuplicates -> "Add all $allTotalCount to Tidy"
+                    else -> "Add to Tidy"
+                }
+
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                     OutlinedButton(
                         onClick = { if (initialDraft != null) onDismiss() else previewDraft = null },
@@ -805,16 +958,18 @@ fun AiPlanImportSheet(
                     ) { Text("Cancel") }
                     Button(
                         onClick = {
+                            if (effectiveDraft.isEmpty) return@Button
                             scope.launch {
-                                val summary = withContext(Dispatchers.IO) { vm.repo.importAiPlan(draft) }
+                                val summary = withContext(Dispatchers.IO) { vm.repo.importAiPlan(effectiveDraft) }
                                 Toast.makeText(ctx, "Added ${summary.label()} ✓", Toast.LENGTH_SHORT).show()
                                 onDismiss()
                             }
                         },
+                        enabled = !effectiveDraft.isEmpty,
                         modifier = Modifier.weight(1.6f).height(48.dp),
                         shape = RoundedCornerShape(50),
                         colors = ButtonDefaults.buttonColors(containerColor = t.accentStrong)
-                    ) { Text("Add to Tidy", color = Color.White) }
+                    ) { Text(addBtnText, color = if (!effectiveDraft.isEmpty) Color.White else t.textFaint) }
                 }
             } else {
                 // Step 1: Copy prompt

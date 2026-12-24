@@ -3,8 +3,11 @@ package com.lokesh.tidy.widget
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.*
+import android.os.Build
 import android.util.LruCache
+import com.lokesh.tidy.ui.Dates
 import com.lokesh.tidy.ui.theme.Palette
+import java.time.DayOfWeek
 import java.time.LocalDate
 import kotlin.math.roundToInt
 
@@ -64,13 +67,14 @@ object WidgetPrefs {
 
     fun load(ctx: Context, id: Int, kind: WidgetKind? = null): WidgetCfg {
         val p = sp(ctx)
+        val defaultRadius = WidgetArt.systemWidgetRadiusDp(ctx)?.coerceIn(8, 38) ?: 26
         if (!p.contains("op_$id")) {
-            return if (kind == WidgetKind.QUICK) WidgetCfg(bgStyle = 1, opacity = 100, radius = 28) else WidgetCfg()
+            return if (kind == WidgetKind.QUICK) WidgetCfg(bgStyle = 1, opacity = 100, radius = 28) else WidgetCfg(radius = defaultRadius)
         }
         return WidgetCfg(
             bgStyle = p.getInt("bg_$id", if (kind == WidgetKind.QUICK) 1 else 0),
             opacity = p.getInt("op_$id", 92),
-            radius = p.getInt("rad_$id", 26),
+            radius = p.getInt("rad_$id", defaultRadius),
             theme = p.getInt("th_$id", 0),
             accent = p.getInt("ac_$id", 0),
             fontScale = p.getInt("fs_$id", 1),
@@ -102,9 +106,9 @@ object WidgetPrefs {
     }
 
     /** Selected epoch day for Week + Tasks widget (defaults to today within current week). */
-    fun getSelectedDay(ctx: Context, wid: Int): LocalDate {
+    fun getSelectedDay(ctx: Context, wid: Int, firstDay: DayOfWeek = DayOfWeek.MONDAY): LocalDate {
         val today = LocalDate.now()
-        val start = today.minusDays((today.dayOfWeek.value - 1).toLong())
+        val start = Dates.weekStart(today, firstDay)
         val end = start.plusDays(6)
         val raw = sp(ctx).getLong("cal_day_$wid", today.toEpochDay())
         val d = LocalDate.ofEpochDay(raw)
@@ -125,6 +129,15 @@ object WidgetArt {
 
     fun clearCache() {
         synchronized(cache) { cache.evictAll() }
+    }
+
+    /** Returns the Android 12+ launcher widget outer corner radius in dp, or null on Android 11 and below. */
+    fun systemWidgetRadiusDp(ctx: Context): Int? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return null
+        return runCatching {
+            val px = ctx.resources.getDimension(android.R.dimen.system_app_widget_background_radius)
+            (px / ctx.resources.displayMetrics.density).roundToInt().takeIf { it in 4..48 }
+        }.getOrNull()
     }
 
     private inline fun cached(key: String, create: () -> Bitmap): Bitmap {

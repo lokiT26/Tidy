@@ -45,6 +45,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import com.lokesh.tidy.data.Category
+import com.lokesh.tidy.data.Repository
 import com.lokesh.tidy.data.Subtask
 import com.lokesh.tidy.data.Task
 import com.lokesh.tidy.data.TaskWithSubtasks
@@ -52,12 +53,15 @@ import com.lokesh.tidy.ui.Dates
 import com.lokesh.tidy.ui.components.ConfirmDeleteButton
 import com.lokesh.tidy.ui.components.SelectChip
 import com.lokesh.tidy.ui.theme.Palette
+import com.lokesh.tidy.ui.theme.rememberTidyHaptics
 import com.lokesh.tidy.ui.theme.tidy
 import kotlinx.coroutines.delay
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneOffset
+import java.time.format.TextStyle as JavaTextStyle
+import java.util.Locale
 
 private const val MAX_TITLE = 150
 private const val MAX_NOTES = 2000
@@ -76,11 +80,15 @@ fun TaskEditorSheet(
     defaultDate: Long?,
     defaultCategory: Long?,
     defaultPriority: Int = 0,
+    weekStartPref: Int = 0,
     onSave: (Task, List<Subtask>) -> Unit,
     onDelete: ((Task) -> Unit)?,
     onDismiss: () -> Unit,
 ) {
     val t = tidy
+    val haptics = rememberTidyHaptics()
+    val firstDay = remember(weekStartPref) { Dates.firstDayOfWeek(weekStartPref) }
+    val orderedWeekdays = remember(firstDay) { Dates.orderedDaysOfWeek(firstDay) }
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val validDefaultCat = defaultCategory?.takeIf { id -> categories.any { it.id == id } }
     val isExistingTask = initial != null && initial.task.id != 0L
@@ -110,6 +118,8 @@ fun TaskEditorSheet(
     var priority by remember { mutableIntStateOf(base.priority) }
     var categoryId by remember { mutableStateOf(base.categoryId) }
     var repeat by remember { mutableStateOf(base.repeat) }
+    var pickDaysMode by remember { mutableStateOf(base.repeat.startsWith("DAYS:", ignoreCase = true)) }
+    var selectedWeekdays by remember { mutableStateOf(Repository.parseRepeatDays(base.repeat)) }
     var nextSubUid by remember { mutableLongStateOf(1L) }
     val subs = remember {
         mutableStateListOf<EditableSubtask>().apply {
@@ -133,12 +143,42 @@ fun TaskEditorSheet(
         }
     }
 
+    fun activatePickDays() {
+        haptics.tick()
+        val todayDate = LocalDate.ofEpochDay(Dates.today())
+        val seedDay = (dueDate?.let { LocalDate.ofEpochDay(it) } ?: todayDate).dayOfWeek.value
+        val days = selectedWeekdays.ifEmpty { setOf(seedDay) }
+        selectedWeekdays = days
+        pickDaysMode = true
+        repeat = Repository.encodeRepeatDays(days)
+        val anchor = dueDate?.let { LocalDate.ofEpochDay(it) }?.takeIf { !it.isBefore(todayDate) } ?: todayDate
+        dueDate = Repository.snapToSelectedDays(anchor, days).toEpochDay()
+    }
+
+    fun toggleWeekday(dayIso: Int) {
+        haptics.tick()
+        val next = if (dayIso in selectedWeekdays) selectedWeekdays - dayIso else selectedWeekdays + dayIso
+        selectedWeekdays = next
+        if (next.isNotEmpty()) {
+            repeat = Repository.encodeRepeatDays(next)
+            val todayDate = LocalDate.ofEpochDay(Dates.today())
+            dueDate = Repository.snapToSelectedDays(todayDate, next).toEpochDay()
+        } else {
+            repeat = "NONE"
+        }
+    }
+
     fun save() {
         if (title.isBlank()) { onDismiss(); return }
         val cleanedSubs = subs.map { it.sub.copy(title = it.sub.title.trim().take(MAX_SUBTASK)) }.filter { it.title.isNotEmpty() }
         val finalSubs = if (newSub.isNotBlank()) cleanedSubs + Subtask(taskId = 0, title = newSub.trim().take(MAX_SUBTASK)) else cleanedSubs
+        val effectiveRepeat = when {
+            dueDate == null -> "NONE"
+            pickDaysMode -> Repository.encodeRepeatDays(selectedWeekdays)
+            else -> repeat
+        }
         onSave(base.copy(title = title.trim().take(MAX_TITLE), notes = notes.trim().take(MAX_NOTES), dueDate = dueDate, dueTime = if (dueDate == null) null else dueTime,
-            reminderOffset = if (dueDate == null) null else reminder, priority = priority, categoryId = categoryId, repeat = if (dueDate == null) "NONE" else repeat), finalSubs)
+            reminderOffset = if (dueDate == null) null else reminder, priority = priority, categoryId = categoryId, repeat = effectiveRepeat), finalSubs)
     }
 
     LaunchedEffect(Unit) { if (!isExistingTask && title.isEmpty()) focus.requestFocus() }
@@ -201,14 +241,107 @@ fun TaskEditorSheet(
             Label("When")
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 val today = Dates.today()
-                item { OptionPill("Today", Icons.Rounded.WbSunny, dueDate == today) { dueDate = if (dueDate == today) null else today } }
-                item { OptionPill("Tomorrow", Icons.Rounded.WbTwilight, dueDate == today + 1) { dueDate = if (dueDate == today + 1) null else today + 1 } }
-                item { OptionPill("Next week", Icons.Rounded.DateRange, dueDate == today + 7) { dueDate = if (dueDate == today + 7) null else today + 7 } }
                 item {
-                    val custom = dueDate != null && dueDate !in listOf(today, today + 1, today + 7)
+                    OptionPill("Today", Icons.Rounded.WbSunny, !pickDaysMode && dueDate == today) {
+                        if (pickDaysMode) {
+                            pickDaysMode = false
+                            if (repeat.startsWith("DAYS:", ignoreCase = true)) repeat = "NONE"
+                            dueDate = today
+                        } else {
+                            dueDate = if (dueDate == today) null else today
+                        }
+                    }
+                }
+                item {
+                    OptionPill("Tomorrow", Icons.Rounded.WbTwilight, !pickDaysMode && dueDate == today + 1) {
+                        if (pickDaysMode) {
+                            pickDaysMode = false
+                            if (repeat.startsWith("DAYS:", ignoreCase = true)) repeat = "NONE"
+                            dueDate = today + 1
+                        } else {
+                            dueDate = if (dueDate == today + 1) null else today + 1
+                        }
+                    }
+                }
+                item {
+                    OptionPill("Pick days", Icons.Rounded.EventRepeat, pickDaysMode) {
+                        if (pickDaysMode) {
+                            pickDaysMode = false
+                            if (repeat.startsWith("DAYS:", ignoreCase = true)) repeat = "NONE"
+                        } else {
+                            activatePickDays()
+                        }
+                    }
+                }
+                item {
+                    OptionPill("Next week", Icons.Rounded.DateRange, !pickDaysMode && dueDate == today + 7) {
+                        if (pickDaysMode) {
+                            pickDaysMode = false
+                            if (repeat.startsWith("DAYS:", ignoreCase = true)) repeat = "NONE"
+                            dueDate = today + 7
+                        } else {
+                            dueDate = if (dueDate == today + 7) null else today + 7
+                        }
+                    }
+                }
+                item {
+                    val custom = !pickDaysMode && dueDate != null && dueDate !in listOf(today, today + 1, today + 7)
                     OptionPill(if (custom) Dates.label(dueDate!!) else "Pick date", Icons.Rounded.CalendarMonth, custom) { showDate = true }
                 }
-                item { OptionPill("Someday", Icons.Rounded.AllInclusive, dueDate == null) { dueDate = null } }
+                item {
+                    OptionPill("Someday", Icons.Rounded.AllInclusive, !pickDaysMode && dueDate == null) {
+                        pickDaysMode = false
+                        if (repeat.startsWith("DAYS:", ignoreCase = true)) repeat = "NONE"
+                        dueDate = null
+                    }
+                }
+            }
+            AnimatedVisibility(visible = pickDaysMode) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(top = 10.dp)
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(t.cardAlt)
+                        .padding(horizontal = 12.dp, vertical = 12.dp)
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        orderedWeekdays.forEach { dow ->
+                            val sel = dow.value in selectedWeekdays
+                            val fgCol = if (sel) (if (t.dark) Color(0xFF121214) else Color.White) else t.text
+                            Box(
+                                Modifier
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .background(if (sel) t.accentStrong else t.card)
+                                    .border(1.dp, if (sel) Color.Transparent else t.divider, CircleShape)
+                                    .clickable { toggleWeekday(dow.value) },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    dow.getDisplayName(JavaTextStyle.NARROW, Locale.getDefault()),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = fgCol
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = if (selectedWeekdays.isNotEmpty() && dueDate != null) {
+                            "Repeats ${Dates.repeatLabel(repeat)} · Next: ${Dates.label(dueDate!!)}"
+                        } else {
+                            "Tap one or more days to repeat weekly"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (selectedWeekdays.isNotEmpty()) t.accentStrong else t.textMuted,
+                        modifier = Modifier.padding(horizontal = 4.dp)
+                    )
+                }
             }
             AnimatedVisibility(dueDate != null) {
                 Column {
@@ -283,8 +416,32 @@ fun TaskEditorSheet(
                     Spacer(Modifier.height(14.dp))
                     Label("Repeat")
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(listOf("NONE", "DAILY", "WEEKDAYS", "WEEKLY", "MONTHLY", "YEARLY")) { r ->
-                            OptionPill(Dates.repeatLabel(r), if (r == "NONE") Icons.Rounded.Block else Icons.Rounded.Repeat, repeat == r) { repeat = r }
+                        items(listOf("NONE", "DAILY", "WEEKDAYS")) { r ->
+                            OptionPill(Dates.repeatLabel(r), if (r == "NONE") Icons.Rounded.Block else Icons.Rounded.Repeat, !pickDaysMode && repeat == r) {
+                                pickDaysMode = false
+                                repeat = r
+                            }
+                        }
+                        item {
+                            val customDaysLabel = if (pickDaysMode && selectedWeekdays.isNotEmpty()) {
+                                "Days · ${Dates.repeatLabel(repeat)}"
+                            } else {
+                                "Pick days"
+                            }
+                            OptionPill(customDaysLabel, Icons.Rounded.EventRepeat, pickDaysMode) {
+                                if (pickDaysMode) {
+                                    pickDaysMode = false
+                                    if (repeat.startsWith("DAYS:", ignoreCase = true)) repeat = "NONE"
+                                } else {
+                                    activatePickDays()
+                                }
+                            }
+                        }
+                        items(listOf("WEEKLY", "MONTHLY", "YEARLY")) { r ->
+                            OptionPill(Dates.repeatLabel(r), Icons.Rounded.Repeat, !pickDaysMode && repeat == r) {
+                                pickDaysMode = false
+                                repeat = r
+                            }
                         }
                     }
                 }
@@ -415,7 +572,11 @@ fun TaskEditorSheet(
         DatePickerDialog(
             onDismissRequest = { showDate = false },
             confirmButton = { TextButton(onClick = {
-                state.selectedDateMillis?.let { dueDate = Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate().toEpochDay() }
+                state.selectedDateMillis?.let {
+                    pickDaysMode = false
+                    if (repeat.startsWith("DAYS:", ignoreCase = true)) repeat = "NONE"
+                    dueDate = Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate().toEpochDay()
+                }
                 showDate = false
             }) { Text("OK") } },
             dismissButton = { TextButton(onClick = { showDate = false }) { Text("Cancel") } },

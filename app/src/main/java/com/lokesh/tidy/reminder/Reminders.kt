@@ -120,7 +120,16 @@ object Reminders {
 
     fun show(context: Context, t: Task, subtasks: List<Subtask> = emptyList()) {
         ensureChannel(context)
-        val open = PendingIntent.getActivity(context, t.id.toInt(), Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val openIntent = Intent(context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            .apply {
+                if (t.id > 0L && t.id != 999999L) {
+                    data = android.net.Uri.parse("tidy://widget/${MainActivity.ACTION_OPEN_TASK}/${t.id}/0")
+                    putExtra(MainActivity.EXTRA_ACTION, MainActivity.ACTION_OPEN_TASK)
+                    putExtra(MainActivity.EXTRA_ID, t.id)
+                }
+            }
+        val open = PendingIntent.getActivity(context, t.id.toInt(), openIntent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         fun action(a: String) = PendingIntent.getBroadcast(context, (t.id * 10 + a.hashCode()).toInt(), Intent(context, ReminderReceiver::class.java).setAction(a).addFlags(Intent.FLAG_RECEIVER_FOREGROUND).putExtra(EXTRA_ID, t.id), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val sortedSubs = subtasks.sortedBy { it.sortOrder }
         val shortText = when {

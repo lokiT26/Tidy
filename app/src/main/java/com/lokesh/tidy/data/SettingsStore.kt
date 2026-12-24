@@ -28,6 +28,8 @@ data class AppSettings(
     val notesSortOrder: Int = 0,
     /** JSON receipt of the last AI plan import for 1-tap Undo */
     val lastAiImportBatch: String = "",
+    /** 0 = System locale, 1 = Monday, 7 = Sunday */
+    val weekStart: Int = 0,
 )
 
 class SettingsStore(private val context: Context) {
@@ -46,6 +48,7 @@ class SettingsStore(private val context: Context) {
         val pinnedNoteSizeMode = intPreferencesKey("pinned_note_size_mode")
         val notesSortOrder = intPreferencesKey("notes_sort_order")
         val lastAiImportBatch = stringPreferencesKey("last_ai_import_batch")
+        val weekStart = intPreferencesKey("week_start")
     }
 
     val flow: Flow<AppSettings> = context.dataStore.data.map {
@@ -64,6 +67,7 @@ class SettingsStore(private val context: Context) {
             pinnedNoteSizeMode = it[K.pinnedNoteSizeMode] ?: 0,
             notesSortOrder = it[K.notesSortOrder] ?: 0,
             lastAiImportBatch = it[K.lastAiImportBatch] ?: "",
+            weekStart = it[K.weekStart] ?: 0,
         )
     }
 
@@ -79,6 +83,7 @@ class SettingsStore(private val context: Context) {
     suspend fun setPinnedNoteSizeMode(v: Int) = context.dataStore.edit { it[K.pinnedNoteSizeMode] = v }
     suspend fun setNotesSortOrder(v: Int) = context.dataStore.edit { it[K.notesSortOrder] = v }
     suspend fun setLastAiImportBatch(v: String) = context.dataStore.edit { it[K.lastAiImportBatch] = v }
+    suspend fun setWeekStart(v: Int) = context.dataStore.edit { it[K.weekStart] = v }
     suspend fun setLastEditorDefaults(priority: Int, categoryId: Long?) = context.dataStore.edit {
         it[K.lastPriority] = priority
         it[K.lastCategoryId] = categoryId ?: -1L

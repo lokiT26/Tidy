@@ -1,6 +1,10 @@
 package com.lokesh.tidy.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.graphics.Bitmap
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.*
 import androidx.compose.animation.core.animateDpAsState
@@ -17,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Notes
@@ -43,7 +48,8 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.key.*
-import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -56,8 +62,10 @@ import com.lokesh.tidy.data.Note
 import com.lokesh.tidy.data.Subtask
 import com.lokesh.tidy.data.Task
 import com.lokesh.tidy.data.TaskWithSubtasks
+import com.lokesh.tidy.ui.Dates
 import com.lokesh.tidy.ui.components.*
 import com.lokesh.tidy.ui.theme.Palette
+import com.lokesh.tidy.ui.theme.rememberTidyHaptics
 import com.lokesh.tidy.ui.theme.tidy
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyStaggeredGridState
@@ -387,7 +395,7 @@ fun NotesScreen(
     onReorder: (List<Note>) -> Unit,
 ) {
     val t = tidy
-    val haptic = LocalHapticFeedback.current
+    val haptics = rememberTidyHaptics()
     var query by rememberSaveable { mutableStateOf("") }
     /** null = All colours, 0..7 = specific Palette.pastels colour */
     var colorFilter by rememberSaveable { mutableStateOf<Int?>(null) }
@@ -480,14 +488,14 @@ fun NotesScreen(
             val ti = pinned.indexOfFirst { "p_${it.id}" == tk }
             if (fi >= 0 && ti >= 0) {
                 pinned = pinned.toMutableList().apply { add(ti, removeAt(fi)) }
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                haptics.tick()
             }
         } else if (fk.startsWith("o_") && tk.startsWith("o_") && canDragOthers) {
             val fi = others.indexOfFirst { "o_${it.id}" == fk }
             val ti = others.indexOfFirst { "o_${it.id}" == tk }
             if (fi >= 0 && ti >= 0) {
                 others = others.toMutableList().apply { add(ti, removeAt(fi)) }
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                haptics.tick()
             }
         }
     }
@@ -534,7 +542,7 @@ fun NotesScreen(
                         modifier = Modifier.longPressDraggableHandle(
                             onDragStarted = {
                                 activePinned = true
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                haptics.heavy()
                             },
                             onDragStopped = {
                                 activePinned = null
@@ -691,7 +699,7 @@ fun NotesScreen(
                             Modifier.longPressDraggableHandle(
                                 onDragStarted = {
                                     activePinned = false
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    haptics.heavy()
                                 },
                                 onDragStopped = {
                                     activePinned = null
@@ -901,12 +909,17 @@ fun NoteCard(
 @Composable
 fun NoteEditor(
     initial: Note,
-    onSave: (Note) -> Unit,
+    onSave: (Note, (Long) -> Unit) -> Unit,
     onDelete: (Note) -> Unit,
     onClose: () -> Unit,
     onConvertToTask: ((TaskWithSubtasks) -> Unit)? = null,
 ) {
     val t = tidy
+    val ctx = LocalContext.current
+    val focusManager = LocalFocusManager.current
+    val haptics = rememberTidyHaptics()
+    var savedBaseline by remember { mutableStateOf(initial) }
+    var isEditing by rememberSaveable(initial.id, initial.createdAt) { mutableStateOf(initial.id == 0L) }
     var title by remember { mutableStateOf(initial.title) }
     var content by remember { mutableStateOf(initial.content) }
     var color by remember { mutableIntStateOf(initial.colorIndex) }
@@ -929,6 +942,7 @@ fun NoteEditor(
         }
     }
     val focusRequesters = remember { mutableStateMapOf<Long, FocusRequester>() }
+    val contentFocusRequester = remember { FocusRequester() }
     var pendingFocusUid by remember { mutableStateOf<Long?>(null) }
     val savedDoneStates = remember { mutableMapOf<String, Boolean>() }
 
@@ -941,6 +955,16 @@ fun NoteEditor(
         }
     }
 
+    LaunchedEffect(Unit) {
+        if (initial.id == 0L) {
+            if (initial.isChecklist && items.isNotEmpty()) {
+                pendingFocusUid = items.first().uid
+            } else if (!initial.isChecklist && initial.content.isEmpty()) {
+                runCatching { contentFocusRequester.requestFocus() }
+            }
+        }
+    }
+
     fun currentContent() = if (checklist) {
         serializeChecklist(
             items.map { CheckItem(it.done, it.cleanText.trimEnd()) }
@@ -949,75 +973,132 @@ fun NoteEditor(
     } else {
         content.replace("\u200B", "")
     }
-    fun close() {
+
+    fun hasChanges(c: String = currentContent()): Boolean =
+        title.trim() != savedBaseline.title || c != savedBaseline.content || color != savedBaseline.colorIndex ||
+            pinned != savedBaseline.pinned || hidden != savedBaseline.hidden || checklist != savedBaseline.isChecklist
+
+    fun persistIfDirty() {
         val c = currentContent()
-        val changed = title != initial.title || c != initial.content || color != initial.colorIndex ||
-            pinned != initial.pinned || hidden != initial.hidden || checklist != initial.isChecklist
-        if ((title.isNotBlank() || c.isNotBlank()) && changed) {
-            onSave(
-                initial.copy(
-                    title = title.trim(),
-                    content = c,
-                    colorIndex = color,
-                    pinned = pinned,
-                    hidden = hidden,
-                    isChecklist = checklist,
-                    updatedAt = System.currentTimeMillis()
-                )
+        if ((title.isNotBlank() || c.isNotBlank()) && (hasChanges(c) || savedBaseline.id == 0L)) {
+            val updated = savedBaseline.copy(
+                title = title.trim(),
+                content = c,
+                colorIndex = color,
+                pinned = pinned,
+                hidden = hidden,
+                isChecklist = checklist,
+                updatedAt = System.currentTimeMillis()
             )
+            savedBaseline = updated
+            onSave(updated) { newId ->
+                if (newId > 0L && savedBaseline.id == 0L) {
+                    savedBaseline = savedBaseline.copy(id = newId)
+                }
+            }
         }
+    }
+
+    fun finishEditing() {
+        focusManager.clearFocus()
+        val c = currentContent()
+        if (savedBaseline.id == 0L && title.isBlank() && c.isBlank()) {
+            onClose()
+            return
+        }
+        persistIfDirty()
+        isEditing = false
+    }
+
+    fun enterEditMode() {
+        haptics.tick()
+        if (checklist && items.none { it.cleanText.isNotBlank() } && items.isEmpty()) {
+            items.add(makeEditableCheckItem(allocUid(), false, ""))
+        }
+        isEditing = true
+    }
+
+    fun copyNoteToClipboard() {
+        val bodyText = if (checklist) {
+            items.filter { it.cleanText.isNotBlank() }
+                .joinToString("\n") { (if (it.done) "☑ " else "☐ ") + it.cleanText.trimEnd() }
+        } else {
+            content.replace("\u200B", "").trim()
+        }
+        val combined = buildList {
+            if (title.isNotBlank()) add(title.trim())
+            if (bodyText.isNotEmpty()) add(bodyText)
+        }.joinToString("\n\n")
+        if (combined.isNotEmpty()) {
+            val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText("Tidy Note", combined))
+            Toast.makeText(ctx, "Note copied ✓", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun close() {
+        persistIfDirty()
         onClose()
     }
     BackHandler { close() }
 
     val bgColor by animateColorAsState(if (color == 0) t.bg else Palette.noteColor(color, t.dark), label = "nbg")
     val fg = if (t.dark || color == 0) t.text else Color(0xFF1C1B22)
+    val editedTimestamp = remember(savedBaseline.updatedAt, Dates.use24Hour) {
+        val pattern = if (Dates.use24Hour) "d MMM · HH:mm" else "d MMM · h:mm a"
+        "Edited " + SimpleDateFormat(pattern, Locale.getDefault()).format(Date(savedBaseline.updatedAt))
+    }
 
     Box(Modifier.fillMaxSize().background(bgColor)) {
         Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { close() }) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", tint = fg) }
-                Spacer(Modifier.weight(1f))
-                // Hide / Blur note toggle button
-                IconButton(onClick = { hidden = !hidden }) {
-                    Icon(
-                        if (hidden) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                        contentDescription = if (hidden) "Unhide note" else "Hide note on Notes screen",
-                        tint = if (hidden) t.accentStrong else fg.copy(alpha = 0.55f)
-                    )
-                }
-                IconButton(onClick = {
-                    if (!checklist) {
-                        val parsed = content
-                            .replace(IN_ITEM_NL, "\u0000")
-                            .split("\n")
-                            .map { it.replace("\u0000", "\n").replace("\u200B", "").trim() }
-                            .filter { it.isNotBlank() }
-                            .map { txt -> makeEditableCheckItem(allocUid(), savedDoneStates[txt] ?: false, txt) }
-                        items.clear()
-                        if (parsed.isEmpty()) {
-                            val first = makeEditableCheckItem(allocUid(), false, "")
-                            items.add(first)
-                            pendingFocusUid = first.uid
-                        } else {
-                            items.addAll(parsed)
-                        }
-                    } else {
-                        val allItems = items.map { CheckItem(it.done, it.cleanText.trim()) }.filter { it.text.isNotBlank() }
-                        savedDoneStates.clear()
-                        allItems.forEach { savedDoneStates[it.text] = it.done }
-                        content = allItems.joinToString("\n") { it.text.replace("\n", IN_ITEM_NL) }
+                if (isEditing) {
+                    IconButton(onClick = { finishEditing() }) {
+                        Icon(Icons.Rounded.Check, "Done editing", tint = t.accentStrong)
                     }
-                    checklist = !checklist
-                }) { Icon(if (checklist) Icons.AutoMirrored.Rounded.Notes else Icons.Rounded.Checklist, "Checklist", tint = fg) }
-                IconButton(onClick = { pinned = !pinned }) { Icon(Icons.Rounded.PushPin, "Pin", tint = if (pinned) t.accentStrong else fg.copy(alpha = 0.45f)) }
-                if (initial.id != 0L) {
-                    ConfirmDeleteButton(onConfirmDelete = { onDelete(initial); onClose() }, iconTint = fg)
-                }
-                if (onConvertToTask != null) {
+                    Spacer(Modifier.weight(1f))
+                    // Hide / Blur note toggle button
+                    IconButton(onClick = { haptics.tick(); hidden = !hidden }) {
+                        Icon(
+                            if (hidden) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                            contentDescription = if (hidden) "Unhide note" else "Hide note on Notes screen",
+                            tint = if (hidden) t.accentStrong else fg.copy(alpha = 0.55f)
+                        )
+                    }
+                    IconButton(onClick = {
+                        haptics.tick()
+                        if (!checklist) {
+                            val parsed = content
+                                .replace(IN_ITEM_NL, "\u0000")
+                                .split("\n")
+                                .map { it.replace("\u0000", "\n").replace("\u200B", "").trim() }
+                                .filter { it.isNotBlank() }
+                                .map { txt -> makeEditableCheckItem(allocUid(), savedDoneStates[txt] ?: false, txt) }
+                            items.clear()
+                            if (parsed.isEmpty()) {
+                                val first = makeEditableCheckItem(allocUid(), false, "")
+                                items.add(first)
+                                pendingFocusUid = first.uid
+                            } else {
+                                items.addAll(parsed)
+                            }
+                        } else {
+                            val allItems = items.map { CheckItem(it.done, it.cleanText.trim()) }.filter { it.text.isNotBlank() }
+                            savedDoneStates.clear()
+                            allItems.forEach { savedDoneStates[it.text] = it.done }
+                            content = allItems.joinToString("\n") { it.text.replace("\n", IN_ITEM_NL) }
+                        }
+                        checklist = !checklist
+                    }) { Icon(if (checklist) Icons.AutoMirrored.Rounded.Notes else Icons.Rounded.Checklist, "Checklist", tint = fg) }
+                    IconButton(onClick = { haptics.tick(); pinned = !pinned }) {
+                        Icon(Icons.Rounded.PushPin, "Pin", tint = if (pinned) t.accentStrong else fg.copy(alpha = 0.45f))
+                    }
+                    if (savedBaseline.id != 0L) {
+                        ConfirmDeleteButton(onConfirmDelete = { onDelete(savedBaseline); onClose() }, iconTint = fg)
+                    }
                     Box {
                         IconButton(onClick = { showMoreMenu = true }) {
-                            Icon(Icons.Rounded.MoreVert, "More options", tint = fg.copy(alpha = 0.45f))
+                            Icon(Icons.Rounded.MoreVert, "More options", tint = fg.copy(alpha = 0.55f))
                         }
                         DropdownMenu(
                             expanded = showMoreMenu,
@@ -1025,16 +1106,113 @@ fun NoteEditor(
                             containerColor = t.card
                         ) {
                             DropdownMenuItem(
-                                text = { Text("Turn into task", color = t.text) },
-                                leadingIcon = { Icon(Icons.Rounded.TaskAlt, null, tint = t.accentStrong, modifier = Modifier.size(18.dp)) },
+                                text = { Text("Copy text", color = t.text) },
+                                leadingIcon = { Icon(Icons.Rounded.ContentCopy, null, tint = t.textMuted, modifier = Modifier.size(18.dp)) },
                                 onClick = {
                                     showMoreMenu = false
-                                    val checkListSnapshot = items.map { CheckItem(it.done, it.cleanText.trimEnd()) }.filter { it.text.isNotBlank() }
-                                    val converted = convertNoteToTask(title, content, checklist, checkListSnapshot)
-                                    close()
-                                    onConvertToTask(converted)
+                                    copyNoteToClipboard()
                                 }
                             )
+                            if (onConvertToTask != null) {
+                                DropdownMenuItem(
+                                    text = { Text("Turn into task", color = t.text) },
+                                    leadingIcon = { Icon(Icons.Rounded.TaskAlt, null, tint = t.accentStrong, modifier = Modifier.size(18.dp)) },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        val checkListSnapshot = items.map { CheckItem(it.done, it.cleanText.trimEnd()) }.filter { it.text.isNotBlank() }
+                                        val converted = convertNoteToTask(title, content, checklist, checkListSnapshot)
+                                        close()
+                                        onConvertToTask(converted)
+                                    }
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    // Clean Read-Only Top Bar
+                    IconButton(onClick = { close() }) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", tint = fg)
+                    }
+                    Spacer(Modifier.weight(1f))
+                    Row(
+                        Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(fg.copy(alpha = if (t.dark) 0.12f else 0.08f))
+                            .clickable { enterEditMode() }
+                            .padding(horizontal = 14.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Rounded.Edit, "Edit note", tint = fg, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Edit", style = MaterialTheme.typography.labelLarge, color = fg)
+                    }
+                    Spacer(Modifier.width(4.dp))
+                    IconButton(onClick = {
+                        haptics.tick()
+                        pinned = !pinned
+                        persistIfDirty()
+                    }) {
+                        Icon(Icons.Rounded.PushPin, "Pin", tint = if (pinned) t.accentStrong else fg.copy(alpha = 0.45f))
+                    }
+                    Box {
+                        IconButton(onClick = { showMoreMenu = true }) {
+                            Icon(Icons.Rounded.MoreVert, "More options", tint = fg.copy(alpha = 0.55f))
+                        }
+                        DropdownMenu(
+                            expanded = showMoreMenu,
+                            onDismissRequest = { showMoreMenu = false },
+                            containerColor = t.card
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text(if (hidden) "Unhide note" else "Hide note (blur)", color = t.text) },
+                                leadingIcon = {
+                                    Icon(
+                                        if (hidden) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
+                                        null,
+                                        tint = if (hidden) t.accentStrong else t.textMuted,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                },
+                                onClick = {
+                                    showMoreMenu = false
+                                    haptics.tick()
+                                    hidden = !hidden
+                                    persistIfDirty()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Copy text", color = t.text) },
+                                leadingIcon = { Icon(Icons.Rounded.ContentCopy, null, tint = t.textMuted, modifier = Modifier.size(18.dp)) },
+                                onClick = {
+                                    showMoreMenu = false
+                                    copyNoteToClipboard()
+                                }
+                            )
+                            if (onConvertToTask != null) {
+                                DropdownMenuItem(
+                                    text = { Text("Turn into task", color = t.text) },
+                                    leadingIcon = { Icon(Icons.Rounded.TaskAlt, null, tint = t.accentStrong, modifier = Modifier.size(18.dp)) },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        val checkListSnapshot = items.map { CheckItem(it.done, it.cleanText.trimEnd()) }.filter { it.text.isNotBlank() }
+                                        val converted = convertNoteToTask(title, content, checklist, checkListSnapshot)
+                                        close()
+                                        onConvertToTask(converted)
+                                    }
+                                )
+                            }
+                            if (savedBaseline.id != 0L) {
+                                DropdownMenuItem(
+                                    text = { Text("Delete note", color = Palette.danger) },
+                                    leadingIcon = { Icon(Icons.Rounded.DeleteOutline, null, tint = Palette.danger, modifier = Modifier.size(18.dp)) },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        haptics.tick()
+                                        onDelete(savedBaseline)
+                                        onClose()
+                                    }
+                                )
+                            }
                         }
                     }
                 }
@@ -1054,127 +1232,221 @@ fun NoteEditor(
                 }
             }
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp)) {
-                BasicTextField(title, { title = it }, textStyle = MaterialTheme.typography.headlineMedium.copy(color = fg), cursorBrush = SolidColor(t.accentStrong),
-                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-                    modifier = Modifier.fillMaxWidth(),
-                    decorationBox = { inner -> if (title.isEmpty()) Text("Title", style = MaterialTheme.typography.headlineMedium, color = fg.copy(alpha = 0.3f)); inner() })
-                Spacer(Modifier.height(12.dp))
-                if (!checklist) {
-                    BasicTextField(content, { content = it }, textStyle = MaterialTheme.typography.bodyLarge.copy(color = fg.copy(alpha = 0.85f)), cursorBrush = SolidColor(t.accentStrong),
+                if (isEditing) {
+                    BasicTextField(title, { title = it }, textStyle = MaterialTheme.typography.headlineMedium.copy(color = fg), cursorBrush = SolidColor(t.accentStrong),
                         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-                        modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 300.dp),
-                        decorationBox = { inner -> if (content.isEmpty()) Text("Start writing…", style = MaterialTheme.typography.bodyLarge, color = fg.copy(alpha = 0.3f)); inner() })
-                } else {
-                    items.forEachIndexed { i, it ->
-                        key(it.uid) {
-                            val requester = remember(it.uid) {
-                                FocusRequester().also { r -> focusRequesters[it.uid] = r }
-                            }
-                            DisposableEffect(it.uid) {
-                                onDispose { focusRequesters.remove(it.uid) }
-                            }
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                IconButton(onClick = { items[i] = it.copy(done = !it.done) }, modifier = Modifier.size(36.dp)) {
-                                    Icon(if (it.done) Icons.Rounded.CheckBox else Icons.Rounded.CheckBoxOutlineBlank, null, tint = if (it.done) t.accentStrong else fg.copy(alpha = 0.5f))
+                        modifier = Modifier.fillMaxWidth(),
+                        decorationBox = { inner -> if (title.isEmpty()) Text("Title", style = MaterialTheme.typography.headlineMedium, color = fg.copy(alpha = 0.3f)); inner() })
+                    Spacer(Modifier.height(12.dp))
+                    if (!checklist) {
+                        BasicTextField(content, { content = it }, textStyle = MaterialTheme.typography.bodyLarge.copy(color = fg.copy(alpha = 0.85f)), cursorBrush = SolidColor(t.accentStrong),
+                            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                            modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 300.dp).focusRequester(contentFocusRequester),
+                            decorationBox = { inner -> if (content.isEmpty()) Text("Start writing…", style = MaterialTheme.typography.bodyLarge, color = fg.copy(alpha = 0.3f)); inner() })
+                    } else {
+                        items.forEachIndexed { i, it ->
+                            key(it.uid) {
+                                val requester = remember(it.uid) {
+                                    FocusRequester().also { r -> focusRequesters[it.uid] = r }
                                 }
-                                BasicTextField(
-                                    value = it.tfv,
-                                    onValueChange = { v ->
-                                        val targetUid = applyChecklistValueChange(items, i, v, ::allocUid)
-                                        if (targetUid != null) {
-                                            val immediate = focusRequesters[targetUid]
-                                            if (immediate != null) {
-                                                runCatching { immediate.requestFocus() }
-                                            } else {
-                                                pendingFocusUid = targetUid
-                                            }
-                                        }
-                                    },
-                                    textStyle = MaterialTheme.typography.bodyLarge.copy(
-                                        color = fg.copy(alpha = if (it.done) 0.4f else 0.9f),
-                                        textDecoration = if (it.done) TextDecoration.LineThrough else null
-                                    ),
-                                    cursorBrush = SolidColor(t.accentStrong),
-                                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .focusRequester(requester)
-                                        .onPreviewKeyEvent { ev ->
-                                            if (ev.type == KeyEventType.KeyDown && ev.key == Key.Backspace &&
-                                                it.tfv.selection.collapsed && it.tfv.selection.start <= 1
-                                            ) {
-                                                val targetUid = applyChecklistValueChange(
-                                                    items,
-                                                    i,
-                                                    TextFieldValue(it.cleanText, TextRange(0)),
-                                                    ::allocUid
-                                                )
-                                                if (targetUid != null) {
-                                                    focusRequesters[targetUid]?.let { r -> runCatching { r.requestFocus() } }
-                                                        ?: run { pendingFocusUid = targetUid }
+                                DisposableEffect(it.uid) {
+                                    onDispose { focusRequesters.remove(it.uid) }
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(onClick = { haptics.tick(); items[i] = it.copy(done = !it.done) }, modifier = Modifier.size(36.dp)) {
+                                        Icon(if (it.done) Icons.Rounded.CheckBox else Icons.Rounded.CheckBoxOutlineBlank, null, tint = if (it.done) t.accentStrong else fg.copy(alpha = 0.5f))
+                                    }
+                                    BasicTextField(
+                                        value = it.tfv,
+                                        onValueChange = { v ->
+                                            val targetUid = applyChecklistValueChange(items, i, v, ::allocUid)
+                                            if (targetUid != null) {
+                                                val immediate = focusRequesters[targetUid]
+                                                if (immediate != null) {
+                                                    runCatching { immediate.requestFocus() }
+                                                } else {
+                                                    pendingFocusUid = targetUid
                                                 }
-                                                true
-                                            } else {
-                                                false
                                             }
                                         },
-                                    decorationBox = { inner ->
-                                        if (it.cleanText.isEmpty()) {
-                                            Text("List item", style = MaterialTheme.typography.bodyLarge, color = fg.copy(alpha = 0.3f))
+                                        textStyle = MaterialTheme.typography.bodyLarge.copy(
+                                            color = fg.copy(alpha = if (it.done) 0.4f else 0.9f),
+                                            textDecoration = if (it.done) TextDecoration.LineThrough else null
+                                        ),
+                                        cursorBrush = SolidColor(t.accentStrong),
+                                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .focusRequester(requester)
+                                            .onPreviewKeyEvent { ev ->
+                                                if (ev.type == KeyEventType.KeyDown && ev.key == Key.Backspace &&
+                                                    it.tfv.selection.collapsed && it.tfv.selection.start <= 1
+                                                ) {
+                                                    val targetUid = applyChecklistValueChange(
+                                                        items,
+                                                        i,
+                                                        TextFieldValue(it.cleanText, TextRange(0)),
+                                                        ::allocUid
+                                                    )
+                                                    if (targetUid != null) {
+                                                        focusRequesters[targetUid]?.let { r -> runCatching { r.requestFocus() } }
+                                                            ?: run { pendingFocusUid = targetUid }
+                                                    }
+                                                    true
+                                                } else {
+                                                    false
+                                                }
+                                            },
+                                        decorationBox = { inner ->
+                                            if (it.cleanText.isEmpty()) {
+                                                Text("List item", style = MaterialTheme.typography.bodyLarge, color = fg.copy(alpha = 0.3f))
+                                            }
+                                            inner()
                                         }
-                                        inner()
+                                    )
+                                    IconButton(
+                                        onClick = {
+                                            if (items.size > 1) {
+                                                items.removeAt(i)
+                                            } else {
+                                                items[0] = makeEditableCheckItem(it.uid, false, "")
+                                            }
+                                        },
+                                        modifier = Modifier.size(36.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.Close, null, tint = fg.copy(alpha = 0.35f), modifier = Modifier.size(18.dp))
                                     }
-                                )
-                                IconButton(
-                                    onClick = {
-                                        if (items.size > 1) {
-                                            items.removeAt(i)
-                                        } else {
-                                            items[0] = makeEditableCheckItem(it.uid, false, "")
-                                        }
-                                    },
-                                    modifier = Modifier.size(36.dp)
-                                ) {
-                                    Icon(Icons.Rounded.Close, null, tint = fg.copy(alpha = 0.35f), modifier = Modifier.size(18.dp))
                                 }
                             }
                         }
-                    }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable {
-                                val created = makeEditableCheckItem(allocUid(), false, "")
-                                items.add(created)
-                                pendingFocusUid = created.uid
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    val created = makeEditableCheckItem(allocUid(), false, "")
+                                    items.add(created)
+                                    pendingFocusUid = created.uid
+                                }
+                                .padding(vertical = 6.dp)
+                        ) {
+                            Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
+                                Icon(Icons.Rounded.Add, null, tint = fg.copy(alpha = 0.5f))
                             }
-                            .padding(vertical = 6.dp)
-                    ) {
-                        Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
-                            Icon(Icons.Rounded.Add, null, tint = fg.copy(alpha = 0.5f))
+                            Text("List item", style = MaterialTheme.typography.bodyLarge, color = fg.copy(alpha = 0.4f))
                         }
-                        Text("List item", style = MaterialTheme.typography.bodyLarge, color = fg.copy(alpha = 0.4f))
+                    }
+                } else {
+                    // Clean Read-Only View
+                    Spacer(Modifier.height(4.dp))
+                    if (title.isNotBlank()) {
+                        SelectionContainer {
+                            Text(
+                                title.trim(),
+                                style = MaterialTheme.typography.headlineMedium,
+                                color = fg,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        Spacer(Modifier.height(6.dp))
+                    }
+                    Text(
+                        editedTimestamp,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = fg.copy(alpha = 0.45f)
+                    )
+                    Spacer(Modifier.height(16.dp))
+                    if (!checklist) {
+                        val cleanBody = content.replace("\u200B", "")
+                        if (cleanBody.isNotBlank()) {
+                            SelectionContainer {
+                                Text(
+                                    cleanBody,
+                                    style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 25.sp),
+                                    color = fg.copy(alpha = 0.88f),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        } else {
+                            Text(
+                                "Tap Edit to add details…",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = fg.copy(alpha = 0.35f),
+                                modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { enterEditMode() }.padding(vertical = 4.dp)
+                            )
+                        }
+                    } else {
+                        val hasVisibleItems = items.any { it.cleanText.isNotBlank() }
+                        if (!hasVisibleItems) {
+                            Text(
+                                "Tap Edit to add checklist items…",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = fg.copy(alpha = 0.35f),
+                                modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { enterEditMode() }.padding(vertical = 4.dp)
+                            )
+                        } else {
+                            items.forEachIndexed { i, it ->
+                                if (it.cleanText.isNotBlank()) {
+                                    key(it.uid) {
+                                        Row(
+                                            verticalAlignment = Alignment.Top,
+                                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
+                                        ) {
+                                            IconButton(
+                                                onClick = {
+                                                    haptics.tick()
+                                                    items[i] = it.copy(done = !it.done)
+                                                    persistIfDirty()
+                                                },
+                                                modifier = Modifier.size(32.dp)
+                                            ) {
+                                                Icon(
+                                                    if (it.done) Icons.Rounded.CheckBox else Icons.Rounded.CheckBoxOutlineBlank,
+                                                    contentDescription = if (it.done) "Checked" else "Unchecked",
+                                                    tint = if (it.done) t.accentStrong else fg.copy(alpha = 0.52f)
+                                                )
+                                            }
+                                            Spacer(Modifier.width(4.dp))
+                                            SelectionContainer(modifier = Modifier.weight(1f).padding(top = 4.dp)) {
+                                                Text(
+                                                    it.cleanText.trimEnd(),
+                                                    style = MaterialTheme.typography.bodyLarge.copy(
+                                                        color = fg.copy(alpha = if (it.done) 0.44f else 0.9f),
+                                                        textDecoration = if (it.done) TextDecoration.LineThrough else null
+                                                    )
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 Spacer(Modifier.height(80.dp))
             }
-            // Colour picker
-            LazyRow(
-                Modifier.fillMaxWidth().padding(vertical = 10.dp),
-                contentPadding = PaddingValues(horizontal = 20.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            // Colour picker only shown in Edit Mode
+            AnimatedVisibility(
+                visible = isEditing,
+                enter = slideInVertically { it } + fadeIn(),
+                exit = slideOutVertically { it } + fadeOut()
             ) {
-                itemsIndexed(Palette.pastels) { i, _ ->
-                    val sel = color == i
-                    val scale by animateFloatAsState(if (sel) 1.12f else 1f, label = "cs")
-                    Box(
-                        Modifier.size((36 * scale).dp).clip(CircleShape).background(Palette.noteColor(i, t.dark))
-                            .border(if (sel) 2.5.dp else 1.dp, if (sel) t.accentStrong else fg.copy(alpha = 0.15f), CircleShape)
-                            .clickable { color = i },
-                        contentAlignment = Alignment.Center
-                    ) { if (sel) Icon(Icons.Rounded.Check, null, tint = fg, modifier = Modifier.size(18.dp)) }
+                LazyRow(
+                    Modifier.fillMaxWidth().padding(vertical = 10.dp),
+                    contentPadding = PaddingValues(horizontal = 20.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    itemsIndexed(Palette.pastels) { i, _ ->
+                        val sel = color == i
+                        val scale by animateFloatAsState(if (sel) 1.12f else 1f, label = "cs")
+                        Box(
+                            Modifier.size((36 * scale).dp).clip(CircleShape).background(Palette.noteColor(i, t.dark))
+                                .border(if (sel) 2.5.dp else 1.dp, if (sel) t.accentStrong else fg.copy(alpha = 0.15f), CircleShape)
+                                .clickable { haptics.tick(); color = i },
+                            contentAlignment = Alignment.Center
+                        ) { if (sel) Icon(Icons.Rounded.Check, null, tint = fg, modifier = Modifier.size(18.dp)) }
+                    }
                 }
             }
         }

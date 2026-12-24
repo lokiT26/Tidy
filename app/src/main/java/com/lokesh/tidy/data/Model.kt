@@ -32,7 +32,7 @@ data class Task(
     val completedAt: Long? = null,
     val createdAt: Long = System.currentTimeMillis(),
     val sortOrder: Int = 0,
-    /** NONE, DAILY, WEEKDAYS, WEEKLY, MONTHLY, YEARLY */
+    /** NONE, DAILY, WEEKDAYS, WEEKLY, MONTHLY, YEARLY, or DAYS:1,3,5 (ISO 1=Mon..7=Sun) */
     val repeat: String = "NONE",
     /** ID of the next recurring occurrence spawned when this task was completed. */
     val spawnedTaskId: Long? = null,

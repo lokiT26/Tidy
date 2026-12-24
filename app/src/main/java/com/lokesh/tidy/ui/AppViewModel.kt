@@ -1,15 +1,22 @@
 package com.lokesh.tidy.ui
 
 import android.app.Application
+import android.content.Context
+import android.text.format.DateFormat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.lokesh.tidy.data.*
+import com.lokesh.tidy.widget.WidgetUpdater
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
+import java.time.format.TextStyle
+import java.time.temporal.WeekFields
 import java.util.Locale
 
 class AppViewModel(app: Application) : AndroidViewModel(app) {
@@ -46,12 +53,36 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun setSeparatePinnedNoteSize(v: Boolean) = viewModelScope.launch { repo.settings.setSeparatePinnedNoteSize(v) }
     fun setPinnedNoteSizeMode(v: Int) = viewModelScope.launch { repo.settings.setPinnedNoteSizeMode(v) }
     fun setNotesSortOrder(v: Int) = viewModelScope.launch { repo.settings.setNotesSortOrder(v) }
+    fun setWeekStart(v: Int) = viewModelScope.launch(Dispatchers.IO) {
+        repo.settings.setWeekStart(v)
+        WidgetUpdater.updateAll(getApplication())
+    }
 }
 
 object Dates {
+    @Volatile var use24Hour: Boolean = false
+
+    fun sync24Hour(context: Context) {
+        runCatching { use24Hour = DateFormat.is24HourFormat(context) }
+    }
+
     private val dayFmt = DateTimeFormatter.ofPattern("EEE, d MMM", Locale.getDefault())
     private val longFmt = DateTimeFormatter.ofPattern("EEEE, d MMMM", Locale.getDefault())
     fun today() = LocalDate.now().toEpochDay()
+
+    fun firstDayOfWeek(weekStartPref: Int): DayOfWeek = when (weekStartPref) {
+        1 -> DayOfWeek.MONDAY
+        7 -> DayOfWeek.SUNDAY
+        else -> WeekFields.of(Locale.getDefault()).firstDayOfWeek
+    }
+
+    fun weekStart(date: LocalDate, firstDay: DayOfWeek): LocalDate {
+        val diff = (date.dayOfWeek.value - firstDay.value + 7) % 7
+        return date.minusDays(diff.toLong())
+    }
+
+    fun orderedDaysOfWeek(firstDay: DayOfWeek): List<DayOfWeek> =
+        (0..6).map { DayOfWeek.of(((firstDay.value - 1 + it) % 7) + 1) }
 
     fun label(epochDay: Long): String {
         val t = today()
@@ -63,14 +94,36 @@ object Dates {
     fun long(d: LocalDate): String = d.format(longFmt)
     fun short(d: LocalDate): String = d.format(dayFmt)
 
-    fun time(minutes: Int): String {
-        val h = minutes / 60; val m = minutes % 60
-        val h12 = if (h % 12 == 0) 12 else h % 12
-        return "%d:%02d %s".format(h12, m, if (h < 12) "AM" else "PM")
+    fun time(minutes: Int, is24Hour: Boolean = use24Hour): String {
+        val h = (minutes / 60).coerceIn(0, 23)
+        val m = (minutes % 60).coerceIn(0, 59)
+        return if (is24Hour) {
+            "%02d:%02d".format(h, m)
+        } else {
+            val h12 = if (h % 12 == 0) 12 else h % 12
+            "%d:%02d %s".format(h12, m, if (h < 12) "AM" else "PM")
+        }
     }
 
-    fun repeatLabel(r: String) = when (r) {
-        "DAILY" -> "Daily"; "WEEKDAYS" -> "Weekdays"; "WEEKLY" -> "Weekly"; "MONTHLY" -> "Monthly"; "YEARLY" -> "Yearly"; else -> "Never"
+    fun repeatLabel(r: String): String {
+        if (r.startsWith("DAYS:", ignoreCase = true)) {
+            val days = Repository.parseRepeatDays(r).sorted()
+            return when {
+                days.isEmpty() -> "Never"
+                days == listOf(1, 2, 3, 4, 5, 6, 7) -> "Daily"
+                days == listOf(1, 2, 3, 4, 5) -> "Weekdays"
+                days == listOf(6, 7) -> "Weekends"
+                days.size >= 5 -> days.joinToString(", ") {
+                    DayOfWeek.of(it).getDisplayName(TextStyle.SHORT, Locale.getDefault()).take(2)
+                }
+                else -> days.joinToString(", ") {
+                    DayOfWeek.of(it).getDisplayName(TextStyle.SHORT, Locale.getDefault())
+                }
+            }
+        }
+        return when (r) {
+            "DAILY" -> "Daily"; "WEEKDAYS" -> "Weekdays"; "WEEKLY" -> "Weekly"; "MONTHLY" -> "Monthly"; "YEARLY" -> "Yearly"; else -> "Never"
+        }
     }
     fun reminderLabel(o: Int?) = when {
         o == null -> "No reminder"

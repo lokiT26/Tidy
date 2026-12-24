@@ -207,6 +207,7 @@ private fun CardShell(
 class TodoWidget : GlanceAppWidget() {
     override val sizeMode: SizeMode = SizeMode.Exact
     override suspend fun provideGlance(context: Context, id: GlanceId) {
+        Dates.sync24Hour(context)
         val wid = GlanceAppWidgetManager(context).getAppWidgetId(id)
         val repo = Repository.get(context)
         val initCats = repo.dao.allCategories()
@@ -664,19 +665,23 @@ class StickyWidget : GlanceAppWidget() {
 class CalendarWidget : GlanceAppWidget() {
     override val sizeMode: SizeMode = SizeMode.Exact
     override suspend fun provideGlance(context: Context, id: GlanceId) {
+        Dates.sync24Hour(context)
         val wid = GlanceAppWidgetManager(context).getAppWidgetId(id)
         val repo = Repository.get(context)
         val initTasks = repo.dao.allTasks()
+        val initSettings = repo.settings.current()
         provideContent {
             val tick = currentState(tickPrefKey)
             val stateDay = currentState(selectedDayPrefKey)
             val all by repo.tasks.collectAsState(initial = initTasks)
+            val s by repo.settings.flow.collectAsState(initial = initSettings)
             val cfg = WidgetPrefs.load(context, wid, WidgetKind.CALENDAR)
             val today = LocalDate.now()
-            val start = today.minusDays((today.dayOfWeek.value - 1).toLong())
+            val firstDay = Dates.firstDayOfWeek(s.weekStart)
+            val start = Dates.weekStart(today, firstDay)
             val end = start.plusDays(6)
             val selectedDay = stateDay?.let { LocalDate.ofEpochDay(it) }?.takeIf { !it.isBefore(start) && !it.isAfter(end) }
-                ?: WidgetPrefs.getSelectedDay(context, wid)
+                ?: WidgetPrefs.getSelectedDay(context, wid, firstDay)
             val week = (0..6).map { start.plusDays(it.toLong()) }
             val dayTasks = all.filter {
                 it.task.dueDate == selectedDay.toEpochDay() && (cfg.showCompleted || !it.task.completed)
